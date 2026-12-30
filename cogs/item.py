@@ -1,0 +1,145 @@
+import sqlite3
+from pathlib import Path
+
+import discord
+from discord import app_commands, ui
+from discord.ext import commands
+
+from itemdata import items
+from specials import NOTE_ITEMS, USES, USE_TEXT, db, get_high_score, get_note, owned
+
+DB_PATH = Path(__file__).parent.parent / "yellowpages.db"
+YELLOW = 0xFFCC00
+TWEMOJI = "https://cdn.jsdelivr.net/gh/jdecked/twemoji@17.0.3/assets/72x72/"
+
+# every name and alias points to the item's real name
+LOOKUP = {
+    key: name
+    for name, item in items.items()
+    for key in [name, *item["aliases"]]
+}
+
+
+def emoji_url(emoji: str) -> str:
+    if "\u200d" not in emoji:
+        emoji = emoji.replace("\ufe0f", "")
+    return TWEMOJI + "-".join(f"{ord(c):x}" for c in emoji) + ".png"
+
+
+class ItemView(ui.LayoutView):
+    def __init__(self, owner_id: int, name: str, amount: int):
+        super().__init__(timeout=None)
+        self.owner_id = owner_id
+        self.name = name
+        self.build(f"*{items[name]['description']}*", footer=True)
+
+    def build(self, body: str, footer: bool = False, buttons: list = None):
+        """draw the card. the title, thumbnail and button stay, only body changes."""
+        self.clear_items()
+        data = items[self.name]
+        amount = owned(self.owner_id, self.name)
+        if footer and self.name in NOTE_ITEMS:
+            note = get_note(self.owner_id, self.name)
+            # one line, and no backticks, so it stays inside the code style
+            note = " ".join(note.split()).replace("`", "'")
+            if note:
+                body += f"\n\n`note: {note}`"
+
+        if footer and self.name == "soccer ball":
+            body += f"\n\n`high score: {get_high_score(self.owner_id)}`"
+
+        if footer:  # only on the card before it's used
+            body += f"\n\n-# you own {amount} of this"
+            if db.execute("SELECT 1 FROM palette WHERE user_id = ?",
+                          (self.owner_id,)).fetchone():
+                body += f"\n-# color: {data['color']}"
+            if self.name in USE_TEXT:
+                body += f"\n-# on use, {USE_TEXT[self.name]}"
+
+        parts = [ui.Section(
+            ui.TextDisplay(f"# {data['emoji']} {self.name}\n{body}"),
+            accessory=ui.Thumbnail(emoji_url(data["emoji"])),
+        )]
+        if buttons:  # a minigame's own buttons, in place of "use"
+            parts.append(ui.Separator())
+            parts.append(ui.ActionRow(*buttons))
+        elif self.name in USES:
+            button = ui.Button(label="use", style=discord.ButtonStyle.secondary,
+                               disabled=amount < 1)
+            button.callback = self.use
+            parts.append(ui.Separator())
+            parts.append(ui.ActionRow(button))
+
+        self.add_item(ui.Container(*parts, accent_colour=YELLOW))
+
+    async def use(self, interaction: discord.Interaction):
+        if owned(interaction.user.id, self.name) < 1:
+            await interaction.response.send_message(
+                f"you do not own a ***{items[self.name]['emoji']} {self.name}***",
+                ephemeral=True)
+            return
+        await USES[self.name](interaction, self)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id == self.owner_id:
+            return True
+        await interaction.response.send_message(
+            "this isn't your item", ephemeral=True)
+        return False
+
+
+class Item(commands.Cog):
+    def __init__(self, bot):
+        self.bot = bot
+        self.db = sqlite3.connect(DB_PATH)
+        with self.db:
+            self.db.execute(
+                "CREATE TABLE IF NOT EXISTS inventory "
+                "(user_id INTEGER, item TEXT, amount INTEGER, "
+                "PRIMARY KEY (user_id, item))")
+
+    def cog_unload(self):
+        self.db.close()
+
+    @app_commands.command(description="find out more about an item")
+    @app_commands.describe(item="the item to look up")
+    async def item(self, interaction: discord.Interaction, item: str):
+        name = LOOKUP.get(item.strip().lower())
+        if name is None:
+            await interaction.response.send_message(
+                "i couldn't find that item", ephemeral=True)
+            return
+
+        data = items[name]
+        row = self.db.execute(
+            "SELECT amount FROM inventory WHERE user_id = ? AND item = ?",
+            (interaction.user.id, name)).fetchone()
+        amount = row[0] if row else 0
+        if amount < 1:
+            await interaction.response.send_message(
+                f"you do not own a ***{data['emoji']} {name}***", ephemeral=True)
+            return
+
+        view = ItemView(interaction.user.id, name, amount)
+        await interaction.response.send_message(view=view)
+
+    @item.autocomplete("item")
+    async def item_autocomplete(self, interaction: discord.Interaction, current: str):
+        current = current.strip().lower()
+        rows = self.db.execute(
+            "SELECT item FROM inventory WHERE user_id = ? AND amount > 0",
+            (interaction.user.id,)).fetchall()
+        matches = sorted(
+            name for (name,) in rows
+            if name in items
+            and any(current in key for key in [name, *items[name]["aliases"]]))
+        # names that start with what was typed come first
+        matches.sort(key=lambda name: not name.startswith(current))
+        return [
+            app_commands.Choice(name=f"{items[n]['emoji']} {n}", value=n)
+            for n in matches[:25]
+        ]
+
+
+async def setup(bot):
+    await bot.add_cog(Item(bot))
