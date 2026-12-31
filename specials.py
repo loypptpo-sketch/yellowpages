@@ -760,6 +760,7 @@ async def play(interaction, view, game, labels: list):
                     game.over, game.message = True, "game over!"
                 else:
                     game.tick()
+                    save_score(interaction.user.id, view.name, game.score)
                 draw()
                 try:
                     await latest.edit_original_response(view=view)
@@ -916,11 +917,260 @@ async def use_basketball(interaction, view):
     await play(interaction, view, Basketball(), SIDES)
 
 
+class Volleyball:
+    """bump, set, spike, hitting the ball when it's just above your hands."""
+
+    TOUCHES = ["bump", "set", "spike"]
+
+    def __init__(self):
+        self.score = self.touch = self.pos = 0
+        self.over = False
+        self.message = "here it comes!"
+
+    def screen(self):
+        court = ""
+        if not self.over:
+            sky = ["▫️"] * 4
+            sky[self.pos] = "🏐"
+            court = "\n".join(sky) + "\n🙌\n"
+            court += f"**{self.TOUCHES[self.touch]}** next\n"
+        return f"{court}{self.message}"
+
+    def snap(self):
+        return self.pos
+
+    def end(self, why):
+        self.over, self.message = True, f"{why} game over."
+
+    def press(self, number, pos):
+        if pos != 3:
+            self.end("too early.")
+        elif number != self.touch:
+            self.end("wrong move.")
+        else:
+            self.message = f"nice {self.TOUCHES[number]}!"
+            self.touch = (self.touch + 1) % 3
+            self.pos = 0
+            if number == 2:
+                self.score += 1
+                self.message = "**point!** they're sending it back."
+                if self.score >= 3:  # harder: it can come back lower
+                    self.pos = random.randrange(3)
+
+    def tick(self):
+        if self.pos < 3:
+            self.pos += 1
+        else:
+            self.end("it hit the floor.")
+
+
+async def use_volleyball(interaction, view):
+    await play(interaction, view, Volleyball(), Volleyball.TOUCHES)
+
+
+class Rugby:
+    """switch lanes to dodge tacklers. every 5 lines of them is a try."""
+
+    def __init__(self):
+        self.score = self.passed = 0
+        self.lane = 1
+        self.rows = [set(), set(), set(), set()]  # top row first
+        self.over = False
+        self.message = "dodge the 🧍!"
+
+    def screen(self):
+        field = ""
+        if not self.over:
+            lines = []
+            for number, row in enumerate(self.rows):
+                cells = ["🧍" if n in row else "▫️" for n in range(3)]
+                if number == 3:
+                    cells[self.lane] = "🏉"
+                lines.append("".join(cells))
+            field = "\n".join(lines) + "\n"
+        return f"{field}{self.message}"
+
+    def snap(self):
+        return None
+
+    def check(self):
+        if self.lane in self.rows[3]:
+            self.over, self.message = True, "**tackled!** game over."
+
+    def press(self, number, seen):
+        self.lane = number
+        self.check()
+
+    def tick(self):
+        if self.rows[3]:  # a line of tacklers got past you
+            self.passed += 1
+            if self.passed % 5 == 0:
+                self.score += 5
+                self.message = "**try!** +5"
+        wave = set()
+        if not self.rows[0]:  # leave a gap between lines
+            # two at once gets more common the longer you last
+            count = 2 if random.random() < min(0.8, 0.2 + self.passed / 30) else 1
+            wave = set(random.sample(range(3), count))
+        self.rows = [wave] + self.rows[:3]
+        self.check()
+
+
+async def use_rugby(interaction, view):
+    await play(interaction, view, Rugby(), SIDES)
+
+
+class FieldGoal:
+    """aim against the wind. from 45 yards, time the power meter too."""
+
+    AIMS = ["far left", "left", "middle", "right", "far right"]
+
+    def __init__(self):
+        self.score = 0
+        self.yards = 20
+        self.power, self.step = 0, 1
+        self.over = False
+        self.message = "aim against the wind!"
+        self.new_wind()
+
+    def new_wind(self):
+        limit = 1 if self.yards < 30 else 2  # stronger wind further out
+        self.wind = random.randint(-limit, limit)
+
+    def screen(self):
+        if self.over:
+            return self.message
+        wind = ["strong ⬅️", "light ⬅️", "calm", "light ➡️",
+                "strong ➡️"][self.wind + 2]
+        text = f"## 🥅\n💨 wind: {wind}\n## 🏈\n{self.yards} yards"
+        if self.yards >= 45:
+            meter = ["▫️"] * 5
+            meter[2] = "🟩"
+            meter[self.power] = "🔶"
+            text += f"\npower: {''.join(meter)}  kick near the middle!"
+        return f"{text}\n{self.message}"
+
+    def snap(self):
+        return self.power
+
+    def press(self, number, power):
+        if self.yards >= 45 and power not in (1, 2, 3):
+            self.over, self.message = True, "**short!** game over."
+        elif (number - 2) + self.wind != 0:
+            self.over, self.message = True, "**wide!** game over."
+        else:
+            self.score += 3
+            self.yards += 5
+            self.message = "**it's good!** +3"
+            self.new_wind()
+
+    def tick(self):
+        if self.yards >= 45:  # the meter bounces back and forth
+            if not 0 <= self.power + self.step <= 4:
+                self.step = -self.step
+            self.power += self.step
+
+
+async def use_field_goal(interaction, view):
+    await play(interaction, view, FieldGoal(), FieldGoal.AIMS)
+
+
+class Tennis:
+    """get under the ball, then aim away from your opponent."""
+
+    CALLS = ["0", "15", "30", "40"]
+
+    def __init__(self):
+        self.score = 0  # games won in a row
+        self.you = self.bot = 0  # points in this game
+        self.lane = self.opponent = 1
+        self.over = False
+        self.message = "get under the ball!"
+        self.serve()
+
+    def serve(self):
+        self.row, self.ball = 0, self.opponent  # rows 0 to 2, top to bottom
+        self.target, self.down = random.randrange(3), True
+
+    def points(self):
+        if self.you >= 3 and self.bot >= 3:
+            if self.you == self.bot:
+                return "deuce"
+            return "your advantage" if self.you > self.bot else "their advantage"
+        return f"you {self.CALLS[self.you]} - {self.CALLS[self.bot]} them"
+
+    def screen(self):
+        if self.over:
+            return self.message
+        court = [["▫️"] * 3 for _ in range(5)]
+        court[0][self.opponent] = court[4][self.lane] = "🎾"
+        court[self.row + 1][self.ball] = "🟡"
+        lines = "\n".join("".join(row) for row in court)
+        return f"{lines}\n{self.message}\n{self.points()}"
+
+    def snap(self):
+        return self.down and self.row == 2, self.ball
+
+    def hit(self, target):
+        self.target, self.down = target, False
+        self.message = "nice return!"
+
+    def press(self, number, seen):
+        at_bottom, ball = seen
+        # already under the ball: the button aims. otherwise it moves you
+        if at_bottom and self.lane == ball and self.down and self.row == 2:
+            self.hit(number)
+        else:
+            self.lane = number
+
+    def point(self, yours: bool):
+        if yours:
+            self.you += 1
+        else:
+            self.bot += 1
+        self.message = "your point!" if yours else "their point."
+        if max(self.you, self.bot) >= 4 and abs(self.you - self.bot) >= 2:
+            if self.you > self.bot:
+                self.score += 1
+                self.message = "**game, you!**"
+                self.you = self.bot = 0
+            else:
+                self.over, self.message = True, "**game, them.** match over."
+        self.serve()
+
+    def toward(self, start, goal):
+        return start + (goal > start) - (goal < start)
+
+    def tick(self):
+        if not self.down and random.random() < 0.5:  # they react late
+            self.opponent = self.toward(self.opponent, self.target)
+
+        if self.down and self.row == 2:
+            if self.lane != self.ball:
+                return self.point(False)
+            self.hit(self.ball)  # no aim chosen, so it goes straight back
+        elif not self.down and self.row == 0:
+            if self.opponent != self.ball:
+                return self.point(True)
+            self.target, self.down = random.randrange(3), True
+
+        self.row += 1 if self.down else -1
+        self.ball = self.toward(self.ball, self.target)
+
+
+async def use_tennis(interaction, view):
+    await play(interaction, view, Tennis(), SIDES)
+
+
 # the "on use" line shown on each card
 GLASS_TEXT = "search for items with colors. uses up the search cooldown."
 ALARM_TEXT = "set an alarm. i'll dm you when it goes off."
 HOURGLASS_TEXT = "start 15 minutes. i'll dm you when it's up."
 USE_TEXT = {
+    "tennis": "play tennis until you lose a game.",
+    "american football": "kick field goals against the wind.",
+    "rugby football": "dodge tacklers and score tries.",
+    "volleyball": "bump, set and spike to keep the rally going.",
     "basketball": "shoot the hoop the ball is on.",
     "baseball": "bat until you get three strikes.",
     "softball": "pitch and rack up strikeouts.",
@@ -956,6 +1206,10 @@ USE_TEXT = {
 
 # item name -> what its "use" button does
 USES = {
+    "tennis": use_tennis,
+    "american football": use_field_goal,
+    "rugby football": use_rugby,
+    "volleyball": use_volleyball,
     "basketball": use_basketball,
     "baseball": use_baseball,
     "softball": use_softball,

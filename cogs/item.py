@@ -48,7 +48,9 @@ class ItemView(ui.LayoutView):
         if footer and self.name == "soccer ball":
             body += f"\n\n`high score: {get_high_score(self.owner_id)}`"
 
-        if footer and self.name in ("baseball", "softball", "basketball"):
+        if footer and self.name in ("baseball", "softball", "basketball", "volleyball",
+                                   "rugby football",
+                                   "american football", "tennis"):
             best = best_score(self.owner_id, self.name)
             body += f"\n\n`high score: {best}`"
 
