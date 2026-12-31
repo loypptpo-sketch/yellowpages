@@ -658,7 +658,307 @@ class Puzzle(Game):
             self.end(f"**solved** in {self.score} moves!")
 
 
+class Skiing(Game):
+    about = "ski through the gap in every gate."
+    ticks = True
+    label = "gates"
+
+    def __init__(self):
+        super().__init__()
+        self.lane, self.rows = 1, [None, None, None]  # gap in each gate
+        self.message = "get through the gaps!"
+
+    def screen(self):
+        lines = [E * 3 if gap is None else row(E, gap, 3, "🚩")
+                 for gap in self.rows]
+        lines.append(row("🎿", self.lane))
+        return "\n".join(lines) + f"\n{self.message}"
+
+    def press(self, number, seen):
+        self.lane = number
+
+    def tick(self):
+        gap = self.rows[2]  # the gate about to reach you
+        if gap is not None:
+            if gap != self.lane:
+                return self.end("**missed the gate!**")
+            self.score += 1
+            self.speed = max(1.0, 1.4 - self.score * 0.02)
+        new = random.randrange(3) if self.rows[0] is None else None
+        self.rows = [new] + self.rows[:2]
+
+
+class Sled(Game):
+    about = "lean into the bends without flying off."
+    ticks = True
+    speed = 2.5
+    label = "points"
+    BENDS = ["↰ left bend", "↱ right bend"]
+
+    def __init__(self):
+        super().__init__()
+        self.pace, self.bumps, self.choice = 1, 0, None
+        self.bend = random.randrange(2)
+        self.message = "lean for speed, brake to play safe."
+
+    def screen(self):
+        return (f"## {self.BENDS[self.bend]}\n🛷{'💨' * (self.pace - 1)}\n"
+                f"{self.message}\nbumps: {self.bumps}/3")
+
+    def buttons(self):
+        return ["lean left", "lean right", "brake"]
+
+    def snap(self):
+        return self.bend
+
+    def press(self, number, bend):
+        if bend == self.bend:  # ignore clicks meant for the last bend
+            self.choice = number
+            self.message = f"{self.buttons()[number]}..."
+
+    def tick(self):
+        if self.choice == self.bend:
+            self.score += self.pace
+            self.message = f"**clean!** +{self.pace}"
+            self.pace = min(5, self.pace + 1)
+        elif self.choice == 2:
+            self.score += 1
+            self.pace, self.message = 1, "safe and slow. +1"
+        else:
+            if self.pace >= 3:
+                return self.end("**you flew off the track!**")
+            self.bumps += 1
+            self.pace, self.message = 1, "**bump!**"
+            if self.bumps == 3:
+                return self.end("the sled gave out.")
+        self.bend, self.choice = random.randrange(2), None
+        self.speed = 2.7 - self.pace * 0.3
+
+
+class Curling(Game):
+    about = "curl against the bot over five ends."
+    ticks = True
+    label = "your points"
+
+    def __init__(self):
+        super().__init__()
+        self.end_number, self.bot_score = 1, 0
+        self.message = "set your power. the middle notch reaches the 🎯."
+        self.new_end()
+
+    def new_end(self):
+        self.stones, self.thrown = {}, 0  # (across, down) -> owner
+        self.power, self.pos, self.step = None, 0, 1
+
+    def screen(self):
+        sheet = "\n".join("".join(
+            self.stones.get((x, y), "🎯" if (x, y) == (2, 2) else E)
+            for x in range(5)) for y in range(5))
+        meter = "".join("🟩" if n <= self.pos else E for n in range(5))
+        what = "power" if self.power is None else "aim"
+        if self.power is not None:
+            meter = row("🔺", self.pos, 5)
+        return (f"{sheet}\n{what}: {meter}\nend {self.end_number}/5, "
+                f"your stones left: {4 - self.thrown}\n"
+                f"{self.message}\nbot points: {self.bot_score}")
+
+    def buttons(self):
+        return ["set power"] if self.power is None else ["throw"]
+
+    def snap(self):
+        return self.pos
+
+    def tick(self):
+        if not 0 <= self.pos + self.step <= 4:
+            self.step = -self.step
+        self.pos += self.step
+
+    def slide(self, x, y, owner):
+        """put a stone down, knocking any stone there further up the sheet."""
+        x = min(4, max(0, x))
+        if (x, y) in self.stones:
+            hit = self.stones.pop((x, y))
+            if y > 0:
+                self.slide(x, y - 1, hit)
+        self.stones[(x, y)] = owner
+
+    def press(self, number, pos):
+        if self.power is None:
+            self.power, self.pos, self.step = pos, 0, 1
+            self.message = "now aim."
+            return
+        drift = random.choice([0, 0, 0, 0, -1, 1])
+        self.slide(pos + drift, 4 - self.power, "🔴")  # more power, further up
+        self.power, self.pos = None, 0
+        self.thrown += 1
+        yours = [s for s, who in self.stones.items() if who == "🔴"]
+        target = (2, 2)
+        if yours and random.random() < 0.4:  # try to knock you out
+            target = min(yours, key=self.distance)
+        x = target[0] + random.choice([0, 0, -1, 1])
+        y = min(4, max(0, target[1] + random.choice([0, 0, -1, 1])))
+        self.slide(x, y, "🟡")
+        self.message = "the bot threw 🟡."
+        if self.thrown == 4:
+            self.score_end()
+
+    def distance(self, spot):
+        return (spot[0] - 2) ** 2 + (spot[1] - 2) ** 2
+
+    def score_end(self):
+        best = {who: min((self.distance(s) for s, w in self.stones.items()
+                          if w == who), default=99) for who in "🔴🟡"}
+        result = "nobody scored."
+        if best["🔴"] != best["🟡"]:
+            winner = min(best, key=best.get)
+            loser = "🟡" if winner == "🔴" else "🔴"
+            points = sum(w == winner and self.distance(s) < best[loser]
+                         for s, w in self.stones.items())
+            if winner == "🔴":
+                self.score += points
+                result = f"**you scored {points}!**"
+            else:
+                self.bot_score += points
+                result = f"the bot scored {points}."
+        if self.end_number == 5:
+            outcome = ("you win!" if self.score > self.bot_score else
+                       "you lose." if self.score < self.bot_score else "a tie.")
+            return self.end(f"{outcome} {self.score} to {self.bot_score}")
+        self.end_number += 1
+        self.new_end()
+        self.message = result
+
+
+class Slots(Game):
+    about = "spin the reels. the house has the edge."
+    label = "credits"
+    SYMBOLS = ["🍒", "🍋", "🔔", "⭐", "💎", "7️⃣"]
+    WEIGHTS = [8, 7, 5, 3, 2, 1]        # chances on each reel, out of 26
+    TRIPLES = [8, 6, 12, 40, 100, 500]  # times your bet
+    TWO_CHERRIES = 2
+    BET = 5
+
+    def __init__(self):
+        super().__init__()
+        self.score = 100
+        self.reels = ["❔"] * 3
+        self.message = f"each spin costs {self.BET} credits."
+
+    def screen(self):
+        return f"## {' | '.join(self.reels)}\n{self.message}"
+
+    def buttons(self):
+        return ["spin", "cash out"]
+
+    def press(self, number, seen):
+        if number == 1:
+            return self.end(f"you left with {self.score} credits.")
+        self.score -= self.BET
+        self.reels = random.choices(self.SYMBOLS, self.WEIGHTS, k=3)
+        times = 0
+        if len(set(self.reels)) == 1:
+            times = self.TRIPLES[self.SYMBOLS.index(self.reels[0])]
+        elif self.reels.count("🍒") == 2:
+            times = self.TWO_CHERRIES
+        self.score += times * self.BET
+        self.message = f"**you won {times * self.BET}!**" if times else "no win."
+        if self.score < self.BET:
+            self.end(f"{' | '.join(self.reels)}\nout of credits.")
+
+
+class Snake(Game):
+    about = "play snake."
+    ticks = True
+    label = "apples"
+    SIZE = 6
+    WAYS = [("⬅️", (-1, 0)), ("⬆️", (0, -1)), ("⬇️", (0, 1)), ("➡️", (1, 0))]
+
+    def __init__(self):
+        super().__init__()
+        self.body = [(2, 3), (1, 3)]  # head first
+        self.way = self.next_way = (1, 0)
+        self.message = "eat the 🍎."
+        self.drop_apple()
+
+    def drop_apple(self):
+        free = [(x, y) for x in range(self.SIZE) for y in range(self.SIZE)
+                if (x, y) not in self.body]
+        self.apple = random.choice(free) if free else None
+
+    def screen(self):
+        def cell(spot):
+            if spot == self.body[0]:
+                return "🟢"
+            if spot in self.body:
+                return "🟩"
+            return "🍎" if spot == self.apple else "⬛"
+        grid = "\n".join("".join(cell((x, y)) for x in range(self.SIZE))
+                         for y in range(self.SIZE))
+        return f"{grid}\n{self.message}"
+
+    def buttons(self):
+        return [arrow for arrow, _ in self.WAYS]
+
+    def press(self, number, seen):
+        x, y = self.WAYS[number][1]
+        if (x, y) != (-self.way[0], -self.way[1]):  # no turning back
+            self.next_way = (x, y)
+
+    def tick(self):
+        self.way = self.next_way
+        head = (self.body[0][0] + self.way[0], self.body[0][1] + self.way[1])
+        eating = head == self.apple
+        body = self.body if eating else self.body[:-1]
+        if head in body or not all(0 <= n < self.SIZE for n in head):
+            return self.end("**crash!**")
+        self.body = [head] + body
+        if eating:
+            self.score += 1
+            self.drop_apple()
+            if self.apple is None:
+                self.end("**you filled the board!**")
+
+
+class Runner(Game):
+    about = "jump over the cacti."
+    ticks = True
+    label = "distance"
+
+    def __init__(self):
+        super().__init__()
+        self.cacti, self.air = [], 0
+        self.message = "jump just before a 🌵 reaches you."
+
+    def screen(self):
+        ground = [E] * 8
+        for spot in self.cacti:
+            ground[spot] = "🌵"
+        sky = [E] * 8
+        (sky if self.air else ground)[1] = "🏃"
+        return f"{''.join(sky)}\n{''.join(ground)}\n{self.message}"
+
+    def buttons(self):
+        return ["jump"]
+
+    def press(self, number, seen):
+        if not self.air:
+            self.air = 2  # stays up for two steps
+
+    def tick(self):
+        self.cacti = [spot - 1 for spot in self.cacti if spot > 0]
+        if not self.cacti or self.cacti[-1] < 4:
+            if random.random() < 0.4:
+                self.cacti.append(7)
+        if 1 in self.cacti and not self.air:
+            return self.end("**ouch!** you hit a cactus.")
+        self.air = max(0, self.air - 1)
+        self.score += 1
+        self.speed = max(1.0, 1.4 - self.score * 0.005)
+
+
 GAMES = {
+    "slot machine": Slots, "joystick": Snake, "video game": Runner,
+    "skis": Skiing, "sled": Sled, "curling stone": Curling,
     "bowling": Bowling, "cricket game": Cricket, "field hockey": FieldHockey,
     "ice hockey": IceHockey, "lacrosse": Lacrosse, "ping pong": PingPong,
     "badminton": Badminton, "boxing glove": Boxing, "goal net": GoalNet,

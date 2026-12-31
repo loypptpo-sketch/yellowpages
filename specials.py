@@ -1285,11 +1285,63 @@ async def use_disc_golf(interaction, view):
     await interaction.response.edit_message(view=view)
 
 
+# crystal ball
+
+FORTUNES = [
+    "a small surprise is heading your way.",
+    "someone will agree with you today.",
+    "you will find something you thought was lost.",
+    "good news arrives when you stop checking for it.",
+    "a snack is in your near future.",
+    "an old friend is thinking about you.",
+    "patience will pay off, but not quickly.",
+    "your next idea is better than your last one.",
+    "beware of a task that says it takes five minutes.",
+    "luck favours you this week.",
+    "a choice you're avoiding is easier than it looks.",
+    "the answer is closer than you think.",
+]
+
+
+class CrystalModal(ui.Modal, title="what do you want to ask the crystal ball?"):
+    question = ui.Label(text="your question",
+                        component=ui.TextInput(max_length=300))
+
+    def __init__(self, view):
+        super().__init__()
+        self.view = view
+
+    async def on_submit(self, interaction):
+        if not await still_owns(interaction, self.view):
+            return
+        asked = " ".join(self.question.component.value.split())
+        asked = discord.utils.escape_markdown(asked) or "..."
+        await show(interaction, self.view,
+                   f"*{asked}*\n\n🔮: {random.choice(FORTUNES)}")
+
+
+async def use_crystal_ball(interaction, view):
+    await interaction.response.send_modal(CrystalModal(view))
+
+
+# wrapped gift
+
+async def use_gift(interaction, view):
+    user_id = interaction.user.id
+    name = random.choice(list(items))
+    with db:
+        take(user_id, "wrapped gift", 1)
+        give(user_id, name)
+    await show(interaction, view, f"you unwrapped a {label(name)}")
+
+
 # the "on use" line shown on each card
 GLASS_TEXT = "search for items with colors. uses up the search cooldown."
 ALARM_TEXT = "set an alarm. i'll dm you when it goes off."
 HOURGLASS_TEXT = "start 15 minutes. i'll dm you when it's up."
 USE_TEXT = {
+    "crystal ball": "ask a question and get your fortune.",
+    "wrapped gift": "unwrap one random item. uses up the gift.",
     "flying disc": "play today's 9 hole disc golf course.",
     "tennis ball": "play tennis until you lose a game.",
     "american football": "kick field goals against the wind.",
@@ -1330,6 +1382,8 @@ USE_TEXT = {
 
 # item name -> what its "use" button does
 USES = {
+    "crystal ball": use_crystal_ball,
+    "wrapped gift": use_gift,
     "flying disc": use_disc_golf,
     "tennis ball": use_tennis,
     "american football": use_field_goal,
