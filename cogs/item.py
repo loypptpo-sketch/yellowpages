@@ -6,7 +6,7 @@ from discord import app_commands, ui
 from discord.ext import commands
 
 from itemdata import items
-from specials import NOTE_ITEMS, USES, USE_TEXT, best_score, db, get_high_score, get_note, owned
+from specials import NOTE_ITEMS, USES, USE_TEXT, best_score, db, golf_best, get_high_score, get_note, owned
 
 DB_PATH = Path(__file__).parent.parent / "yellowpages.db"
 YELLOW = 0xFFCC00
@@ -50,9 +50,12 @@ class ItemView(ui.LayoutView):
 
         if footer and self.name in ("baseball", "softball", "basketball", "volleyball",
                                    "rugby football",
-                                   "american football", "tennis"):
+                                   "american football", "tennis ball"):
             best = best_score(self.owner_id, self.name)
             body += f"\n\n`high score: {best}`"
+
+        if footer and self.name == "flying disc":
+            body += f"\n\n`best score: {golf_best(self.owner_id)}`"
 
         if footer:  # only on the card before it's used
             body += f"\n\n-# you own {amount} of this"

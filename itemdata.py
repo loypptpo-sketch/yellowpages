@@ -1859,9 +1859,9 @@ items = {
         "description": "an oval ball used in rugby",
         "color": "blue",
     },
-    "tennis": {
+    "tennis ball": {
         "emoji": "🎾",
-        "aliases": ["tennis ball"],
+        "aliases": ["tennisball"],
         "description": "a fuzzy ball used in tennis",
         "color": "green",
     },

@@ -1,5 +1,6 @@
 """what happens when you press "use" on a special item."""
 import asyncio
+import datetime
 import random
 import re
 import sqlite3
@@ -1103,8 +1104,8 @@ class Tennis:
         if self.over:
             return self.message
         court = [["▫️"] * 3 for _ in range(5)]
-        court[0][self.opponent] = court[4][self.lane] = "🎾"
-        court[self.row + 1][self.ball] = "🟡"
+        court[0][self.opponent] = court[4][self.lane] = "🏸"
+        court[self.row + 1][self.ball] = "🎾"
         lines = "\n".join("".join(row) for row in court)
         return f"{lines}\n{self.message}\n{self.points()}"
 
@@ -1162,12 +1163,135 @@ async def use_tennis(interaction, view):
     await play(interaction, view, Tennis(), SIDES)
 
 
+# "tennis" was renamed to "tennis ball": keep what people already had
+with db:
+    for table, column in [("inventory", "item"), ("highscores", "game")]:
+        db.execute(f"UPDATE OR IGNORE {table} SET {column} = 'tennis ball' "
+                   f"WHERE {column} = 'tennis'")
+
+
+# disc golf: turn based, and everyone gets the same course each day
+
+with db:
+    db.execute("CREATE TABLE IF NOT EXISTS golf "
+               "(user_id INTEGER PRIMARY KEY, best INTEGER)")
+
+DISCS = {"driver": 70, "midrange": 45, "putter": 20}  # metres
+CURVES = [("curve left", -1), ("straight", 0), ("curve right", 1)]
+
+
+def golf_best(user_id: int):
+    row = db.execute("SELECT best FROM golf WHERE user_id = ?",
+                     (user_id,)).fetchone()
+    return row[0] if row else "none yet"
+
+
+def daily_course() -> list:
+    """9 holes of (length, wind, tree for each throw)."""
+    rng = random.Random(datetime.date.today().isoformat())
+    return [(rng.randrange(40, 155, 5), rng.choice([-1, 0, 1]),
+             [rng.choice([-1, 0, 1, None]) for _ in range(20)])
+            for _ in range(9)]
+
+
+async def use_disc_golf(interaction, view):
+    user_id = interaction.user.id
+    course = daily_course()
+    hole = shots = total = 0
+    left = course[0][0]
+    disc = None
+    message = "pick a disc."
+    over = False
+
+    def tree():
+        return course[hole][2][min(shots, 19)]
+
+    def button(text, action):
+        b = ui.Button(label=text, style=discord.ButtonStyle.secondary)
+        b.callback = action
+        return b
+
+    def draw():
+        best = f"`best score: {golf_best(user_id)}`"
+        if over:
+            view.build(f"{message}\nround over: **{total} throws**\n\n{best}")
+            return
+        length, wind, _ = course[hole]
+        done = min(5, max(0, (length - left) * 6 // length))
+        track = "▫️" * done + "🥏" + "▫️" * (5 - done) + "🕳️"
+        winds = {-1: "⬅️", 0: "calm", 1: "➡️"}
+        trees = {-1: "on the left", 0: "straight ahead",
+                 1: "on the right", None: "none"}
+        if disc is None:
+            buttons = [button(f"{d} {m}m", pick(d)) for d, m in DISCS.items()]
+        else:
+            buttons = [button(text, throw(curve)) for text, curve in CURVES]
+        view.build(
+            f"{track}\nhole {hole + 1}/9, {left} m to go\n"
+            f"💨 wind: {winds[wind]}\n🌳 tree: {trees[tree()]}\n\n"
+            f"{message}\nthrows: {total}\n{best}", buttons=buttons)
+
+    def pick(name):
+        async def action(click):
+            nonlocal disc, message
+            disc, message = name, f"{name}. now pick a curve."
+            draw()
+            await click.response.edit_message(view=view)
+        return action
+
+    def throw(curve):
+        async def action(click):
+            nonlocal hole, shots, total, left, disc, message, over
+            if over or disc is None:
+                await click.response.defer()
+                return
+            wind = course[hole][1]
+            distance = DISCS[disc]
+            if curve == tree():
+                distance, message = 10, "you hit the tree! only 10 m."
+            elif disc != "putter" and curve != -wind:
+                distance = distance // 2 if disc == "driver" else 35
+                message = f"the wind caught it. {distance} m."
+            else:
+                message = "clean throw!"
+            shots += 1
+            total += 1
+            # a putter drops short of the basket, others can fly past it
+            if disc == "putter":
+                left = max(0, left - distance)
+            else:
+                left = abs(left - distance)
+            disc = None
+
+            if left <= 5:
+                message = f"**in the basket** in {shots}!"
+                hole += 1
+                shots = 0
+                if hole == 9:
+                    over = True
+                    with db:
+                        db.execute(
+                            "INSERT INTO golf VALUES (?, ?) "
+                            "ON CONFLICT(user_id) DO UPDATE "
+                            "SET best = MIN(best, excluded.best)",
+                            (user_id, total))
+                else:
+                    left = course[hole][0]
+            draw()
+            await click.response.edit_message(view=view)
+        return action
+
+    draw()
+    await interaction.response.edit_message(view=view)
+
+
 # the "on use" line shown on each card
 GLASS_TEXT = "search for items with colors. uses up the search cooldown."
 ALARM_TEXT = "set an alarm. i'll dm you when it goes off."
 HOURGLASS_TEXT = "start 15 minutes. i'll dm you when it's up."
 USE_TEXT = {
-    "tennis": "play tennis until you lose a game.",
+    "flying disc": "play today's 9 hole disc golf course.",
+    "tennis ball": "play tennis until you lose a game.",
     "american football": "kick field goals against the wind.",
     "rugby football": "dodge tacklers and score tries.",
     "volleyball": "bump, set and spike to keep the rally going.",
@@ -1206,7 +1330,8 @@ USE_TEXT = {
 
 # item name -> what its "use" button does
 USES = {
-    "tennis": use_tennis,
+    "flying disc": use_disc_golf,
+    "tennis ball": use_tennis,
     "american football": use_field_goal,
     "rugby football": use_rugby,
     "volleyball": use_volleyball,
