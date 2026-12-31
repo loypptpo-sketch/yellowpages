@@ -1363,3 +1363,11 @@ USES = {
     "left magnifying glass": use_magnifying_glass,
     "right magnifying glass": use_magnifying_glass,
 }
+
+
+# the games in minigames.py. imported last because they use the code above
+from minigames import GAMES, play_game, record  # noqa: E402
+
+for _name, _game in GAMES.items():
+    USES[_name] = play_game
+    USE_TEXT[_name] = _game.about

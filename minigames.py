@@ -1,0 +1,737 @@
+"""thirteen minigames. each has screen(), buttons(), press() and maybe tick()."""
+import asyncio
+import random
+import time
+
+import discord
+from discord import ui
+
+from specials import IDLE_LIMIT, best_score, running, save_score
+
+LANES = ["left", "middle", "right"]
+E = "▫️"
+
+
+def row(mark: str, pos: int, size: int = 3, base: str = E) -> str:
+    return "".join(mark if n == pos else base for n in range(size))
+
+
+class Game:
+    about = ""
+    speed = 1.2      # seconds per tick
+    ticks = False    # does anything move on its own?
+    lower = False    # is a lower score better?
+    label = "score"
+
+    def __init__(self):
+        self.score = 0
+        self.over = self.finished = False
+        self.message = ""
+
+    def buttons(self):
+        return LANES
+
+    def snap(self):
+        """what was on screen when the player clicked."""
+        return None
+
+    def tick(self):
+        pass
+
+    def end(self, why: str, finished: bool = True):
+        self.over, self.finished, self.message = True, finished, why
+
+
+class Bowling(Game):
+    about = "bowl ten frames."
+    ticks = True
+    PINS = [(0, 0), (0, 2), (0, 4), (0, 6), (1, 1), (1, 3), (1, 5),
+            (2, 2), (2, 4), (3, 3)]  # (row, across)
+
+    def __init__(self):
+        super().__init__()
+        self.rolls, self.frame, self.balls = [], 1, []
+        self.pos, self.step, self.locked = 0, 1, None
+        self.up = set(self.PINS)
+        self.message = "stop the ball, then pick a curve."
+
+    def screen(self):
+        lines = []
+        for r in range(4):
+            lines.append("".join(
+                "🎳" if (r, x) in self.up else E for x in range(7)))
+        pos = self.pos if self.locked is None else self.locked
+        lines.append(E + row("🟤", pos, 5) + E)
+        return (f"{chr(10).join(lines)}\nframe {min(self.frame, 10)}/10\n"
+                f"{self.message}")
+
+    def buttons(self):
+        if self.locked is None:
+            return ["bowl"]
+        return ["hook left", "straight", "hook right"]
+
+    def snap(self):
+        return self.pos
+
+    def tick(self):
+        if self.locked is None:
+            if not 0 <= self.pos + self.step <= 4:
+                self.step = -self.step
+            self.pos += self.step
+
+    def total(self):
+        total = i = 0
+        for _ in range(10):
+            frame = self.rolls[i:i + 2]
+            if not frame:
+                break
+            if frame[0] == 10:
+                total += sum(self.rolls[i:i + 3])
+                i += 1
+            else:
+                bonus = sum(frame) == 10
+                total += sum(self.rolls[i:i + (3 if bonus else 2)])
+                i += 2
+        return total
+
+    def press(self, number, seen):
+        if self.locked is None:
+            self.locked = seen
+            return
+        hook = number - 1
+        hit = self.locked + 1 + hook
+        self.locked = None
+        down = set()
+        if 0 <= hit <= 6:
+            pocket = (hit, hook) in [(2, 1), (4, -1)]
+            for pin in self.up:
+                gap = abs(pin[1] - hit)
+                chance = 0.9 if gap <= 1 else 0.35 if gap == 2 else 0.05
+                if random.random() < chance:
+                    down.add(pin)
+            if pocket and random.random() < 0.5:
+                down = set(self.up)
+        self.up -= down
+        self.roll(len(down))
+
+    def roll(self, n):
+        self.rolls.append(n)
+        self.balls.append(n)
+        self.score = self.total()
+        self.message = f"{n} down."
+        if not self.up:
+            self.message = "**strike!**" if n == 10 else "**spare!**"
+        if self.frame < 10:
+            if not self.up or len(self.balls) == 2:
+                self.frame, self.balls = self.frame + 1, []
+                self.up = set(self.PINS)
+            return
+        bonus = self.balls[0] == 10 or sum(self.balls[:2]) == 10
+        if len(self.balls) == 3 or (len(self.balls) == 2 and not bonus):
+            self.end(f"game over. you bowled {self.score}.")
+        elif not self.up:
+            self.up = set(self.PINS)
+
+
+class Cricket(Game):
+    about = "bat until your wicket falls."
+    ticks = True
+    label = "runs"
+
+    def __init__(self):
+        super().__init__()
+        self.pos = 0
+        self.message = "block is safe, a six is risky."
+
+    def screen(self):
+        return f"{row('🔴', self.pos, 4)}🏏\n{self.message}"
+
+    def buttons(self):
+        return ["block", "drive", "six"]
+
+    def snap(self):
+        return self.pos
+
+    def press(self, number, pos):
+        if pos < 2:
+            return self.end("swung too early. **out!**")
+        if number == 0:
+            runs = 1
+        elif pos == 2:
+            runs = 1 if number == 1 else 0
+            if number == 2:
+                return self.end("mistimed it. **caught!**")
+        elif number == 1:
+            runs = random.choice([2, 2, 4])
+        else:
+            if random.random() < 0.35:
+                return self.end("**caught** on the boundary!")
+            runs = 6
+        self.score += runs
+        self.message = f"**{runs}** run{'s' if runs > 1 else ''}!"
+        self.pos = 0
+
+    def tick(self):
+        if self.pos == 3:
+            self.end("**bowled!** it hit the stumps.")
+        else:
+            self.pos += 1
+
+
+class FieldHockey(Game):
+    about = "dribble past defenders, then shoot."
+    ticks = True
+    label = "goals"
+
+    def __init__(self):
+        super().__init__()
+        self.lane, self.keeper = 1, 1
+        self.message = "get past the defenders!"
+        self.restart()
+
+    def restart(self):
+        self.rows, self.passed = [None, None, None], 0
+
+    def screen(self):
+        if self.passed >= 3:
+            return f"## {row('🧤', self.keeper, 3, '🥅')}\n**shoot!**"
+        lines = [row("🧍", d) for d in self.rows]
+        lines.append(row("🏑", self.lane))
+        return "\n".join(lines) + f"\n{self.message}"
+
+    def press(self, number, seen):
+        if self.passed >= 3:
+            if number == seen:
+                return self.end("**saved!**")
+            self.score += 1
+            self.message = "**goal!**"
+            return self.restart()
+        self.lane = number
+        if self.rows[2] == self.lane:
+            self.end("**tackled!**")
+
+    def snap(self):
+        return self.keeper
+
+    def tick(self):
+        if self.passed >= 3:
+            self.keeper = random.choice(
+                [n for n in range(3) if n != self.keeper])
+            return
+        if self.rows[2] is not None:
+            self.passed += 1
+        new = random.randrange(3) if self.rows[0] is None else None
+        self.rows = [new] + self.rows[:2]
+        if self.rows[2] == self.lane:
+            self.end("**tackled!**")
+
+
+class IceHockey(Game):
+    about = "guard the net. three goals and you're done."
+    ticks = True
+    label = "saves"
+    puck, keeper = "⚫", "🥅"
+
+    def __init__(self):
+        super().__init__()
+        self.lane, self.missed = 1, 0
+        self.message = "slide in front of the puck!"
+        self.shoot()
+
+    def shoot(self):
+        self.row, self.shot = 0, random.randrange(3)
+
+    def screen(self):
+        lines = [row(self.puck, self.shot) if r == self.row else E * 3
+                 for r in range(3)]
+        lines.append(row(self.keeper, self.lane))
+        return ("\n".join(lines)
+                + f"\n{self.message}\nlet in: {self.missed}/3")
+
+    def press(self, number, seen):
+        self.lane = number
+
+    def resolve(self):
+        if self.lane == self.shot:
+            self.score += 1
+            self.message = "**save!**"
+        else:
+            self.missed += 1
+            self.message = "**goal.**"
+            if self.missed == 3:
+                return self.end("third goal let in. game over.")
+        self.shoot()
+
+    def tick(self):
+        if self.row == 2:
+            return self.resolve()
+        self.row += 1
+        if self.score >= 5 and self.row == 1 and random.random() < 0.3:
+            self.shot = random.randrange(3)  # deflection
+
+
+class GoalNet(IceHockey):
+    about = "one dive per shot. keep the ball out."
+    puck, keeper = "⚽", "🧤"
+
+    def __init__(self):
+        super().__init__()
+        self.message = "you only get one dive per shot!"
+
+    def shoot(self):
+        super().shoot()
+        self.lane, self.dived = 1, False
+
+    def press(self, number, seen):
+        if not self.dived:
+            self.lane, self.dived = number, True
+            self.message = f"you dove {LANES[number]}!"
+
+
+class Lacrosse(Game):
+    about = "pass to an open teammate, then shoot."
+    ticks = True
+    speed = 1.5
+    label = "goals"
+
+    def __init__(self):
+        super().__init__()
+        self.message = "pass at least once, then shoot when open."
+        self.restart()
+
+    def restart(self):
+        self.holder, self.clock, self.passes = 1, 10, 0
+        self.marked = set(random.sample(range(3), 2))
+
+    def screen(self):
+        players = "".join("🥍" if n == self.holder else "🧍" for n in range(3))
+        guards = "".join("🛡️" if n in self.marked else E for n in range(3))
+        return f"{guards}\n{players}\nshot clock: {self.clock}\n{self.message}"
+
+    def buttons(self):
+        return ["pass left", "pass middle", "pass right", "shoot"]
+
+    def snap(self):
+        return set(self.marked)
+
+    def press(self, number, marked):
+        if number == 3:
+            if not self.passes:
+                self.message = "pass at least once first."
+            elif self.holder in marked:
+                self.end("**blocked!**")
+            else:
+                self.score += 1
+                self.message = "**goal!**"
+                self.restart()
+        elif number != self.holder:
+            if number in marked:
+                return self.end("**intercepted!**")
+            self.holder, self.passes = number, self.passes + 1
+            self.message = "good pass."
+
+    def tick(self):
+        self.clock -= 1
+        if self.clock <= 0:
+            return self.end("shot clock expired.")
+        self.marked = set(random.sample(range(3), 2))
+
+
+class PingPong(Game):
+    about = "return the ball from each side."
+    ticks = True
+    speed = 1.4
+    label = "rally"
+
+    def __init__(self):
+        super().__init__()
+        self.pos, self.step = 1, 1
+        self.message = "press the side the ball reaches."
+
+    def screen(self):
+        return f"🏓{row('⚪', self.pos, 4)}🏓\n{self.message}"
+
+    def buttons(self):
+        return ["left", "right"]
+
+    def snap(self):
+        return self.pos
+
+    def press(self, number, pos):
+        side = 0 if number == 0 else 3
+        towards = -1 if number == 0 else 1
+        if pos != side or self.step != towards:
+            return self.end("you missed it.")
+        self.score += 1
+        self.step = -towards
+        self.speed = max(1.0, 1.4 - self.score * 0.03)
+        self.message = "nice!"
+
+    def tick(self):
+        if not 0 <= self.pos + self.step <= 3:
+            return self.end("it flew past you.")
+        self.pos += self.step
+
+
+class Badminton(Game):
+    about = "pick shots your opponent can't reach."
+    label = "points"
+
+    def __init__(self):
+        super().__init__()
+        self.lost = 0
+        self.message = "clear beats net, drop beats back, smash beats middle."
+        self.new_shot()
+
+    def new_shot(self):
+        self.where = random.choice(["at the net", "in the middle",
+                                    "at the back"])
+        self.high = random.random() < 0.5
+
+    def screen(self):
+        height = "high ⬆️" if self.high else "low ⬇️"
+        return (f"🏸 the shuttle is **{height}**\nopponent: **{self.where}**\n"
+                f"{self.message}\ntheir points: {self.lost}/5")
+
+    def buttons(self):
+        return ["smash", "drop", "clear"]
+
+    def press(self, number, seen):
+        shot = self.buttons()[number]
+        if (shot == "smash" and not self.high) or (shot == "clear" and self.high):
+            self.lose("you can't do that from there.")
+        elif self.where == {"smash": "in the middle", "drop": "at the back",
+                            "clear": "at the net"}[shot]:
+            self.score += 1
+            self.message = "**winner!**"
+        elif random.random() < 0.4:
+            self.lose("they hit it back past you.")
+        else:
+            self.message = "they returned it. rally on."
+        if not self.over:
+            self.new_shot()
+
+    def lose(self, why):
+        self.lost += 1
+        self.message = why
+        if self.lost == 5:
+            self.end(f"{why} match over.")
+
+
+class Boxing(Game):
+    about = "read the move, then react."
+    ticks = True
+    speed = 2.0
+    label = "punches landed"
+    TELLS = [("🤛 swinging from your left", 2), ("🤜 swinging from your right", 0),
+             ("💥 uppercut coming", 1), ("😮 wide open", 3)]
+
+    def __init__(self):
+        super().__init__()
+        self.hits = 0
+        self.tell = None
+        self.message = "get ready!"
+
+    def screen(self):
+        tell = self.TELLS[self.tell][0] if self.tell is not None else "🥊 ..."
+        return f"## {tell}\n{self.message}\nhits taken: {self.hits}/3"
+
+    def buttons(self):
+        return ["dodge left", "block", "dodge right", "punch"]
+
+    def snap(self):
+        return self.tell
+
+    def hurt(self):
+        self.hits += 1
+        self.message = "**oof!** you got hit."
+        if self.hits == 3:
+            self.end("**knockout.** you're down.")
+
+    def press(self, number, tell):
+        if tell is None or self.tell is None:
+            return
+        if number == self.TELLS[tell][1]:
+            self.score += number == 3
+            self.message = "**pow!**" if number == 3 else "avoided it."
+        else:
+            self.hurt()
+        self.tell = None
+
+    def tick(self):
+        if self.tell is None:
+            self.tell = random.randrange(4)
+            return
+        if self.tell != 3:  # an attack you ignored
+            self.hurt()
+        self.tell = None
+
+
+class Golf(Game):
+    about = "play nine holes of golf."
+    ticks = True
+    lower = True
+    label = "strokes"
+    CLUBS = [("driver", 200), ("iron", 120), ("putter", 30)]
+
+    def __init__(self):
+        super().__init__()
+        self.hole, self.power, self.step = 1, 1, 1
+        self.message = "pick a club when the power looks right."
+        self.tee()
+
+    def tee(self):
+        self.left = random.randrange(100, 400, 10)
+        self.wind = random.choice([-10, 0, 10])
+
+    def screen(self):
+        meter = "🟩" * self.power + E * (5 - self.power)
+        wind = {-10: "headwind", 0: "calm", 10: "tailwind"}[self.wind]
+        return (f"⛳ hole {min(self.hole, 9)}/9, {self.left} m to go\n"
+                f"💨 {wind}\npower: {meter}\n{self.message}")
+
+    def buttons(self):
+        return [f"{name} {most}m" for name, most in self.CLUBS]
+
+    def snap(self):
+        return self.power
+
+    def tick(self):
+        if not 1 <= self.power + self.step <= 5:
+            self.step = -self.step
+        self.power += self.step
+
+    def press(self, number, power):
+        name, most = self.CLUBS[number]
+        distance = most * power // 5
+        if name != "putter":
+            distance += self.wind
+        self.score += 1
+        after = abs(self.left - distance)
+        hazard = random.choice(["💧 water", "🏖️ sand"])
+        if name != "putter" and after > 5 and random.random() < 0.12:
+            self.score += 1
+            self.message = f"into the {hazard}! one penalty stroke."
+        else:
+            self.message = f"{distance} m."
+        self.left = after
+        if self.left <= 5:
+            self.message = "**in the hole!**"
+            self.hole += 1
+            if self.hole > 9:
+                self.end(f"round over in {self.score} strokes.")
+            else:
+                self.tee()
+
+
+class Skating(Game):
+    about = "memorise routines and land them."
+    ticks = True
+    speed = 3.0
+    MOVES = ["spin", "jump", "glide"]
+
+    def __init__(self):
+        super().__init__()
+        self.routine, self.show, self.done, self.left = [], False, 0, 5
+        self.message = "pick a routine."
+
+    def screen(self):
+        shown = " → ".join(self.routine) if self.show else "❔ " * len(self.routine)
+        return f"⛸️ {shown}\n{self.message}\nroutines left: {self.left}"
+
+    def buttons(self):
+        if not self.routine:
+            return ["easy (3 pts)", "hard (8 pts)"]
+        return [] if self.show else self.MOVES
+
+    def tick(self):
+        if self.show:
+            self.show, self.message = False, "now skate it."
+
+    def press(self, number, seen):
+        if not self.routine:
+            length = 3 if number == 0 else 6
+            self.routine = [random.choice(self.MOVES) for _ in range(length)]
+            self.show, self.done = True, 0
+            self.message = "remember this!"
+        elif not self.show:
+            if self.MOVES[number] != self.routine[self.done]:
+                return self.finish("**you fell!**")
+            self.done += 1
+            self.message = f"{self.done}/{len(self.routine)}"
+            if self.done == len(self.routine):
+                self.score += 3 if self.done == 3 else 8
+                self.finish("**landed it!**")
+
+    def finish(self, why):
+        self.left -= 1
+        self.routine, self.message = [], why
+        if not self.left:
+            self.end(f"{why} show over.")
+
+
+class Darts(Game):
+    about = "get from 300 to exactly zero."
+    ticks = True
+    lower = True
+    label = "darts"
+    POINTS = [50, 25, 15, 10, 5]  # by distance from the bullseye
+
+    def __init__(self):
+        super().__init__()
+        self.total, self.pos, self.step, self.x = 300, 0, 1, None
+        self.message = "stop the marker across, then down."
+
+    def screen(self):
+        x = self.pos if self.x is None else self.x
+        y = 2 if self.x is None else self.pos
+        board = "\n".join("".join(
+            "📍" if (a, b) == (x, y) else "🎯" if (a, b) == (2, 2) else E
+            for a in range(5)) for b in range(5))
+        return f"{board}\n**{self.total}** left\n{self.message}"
+
+    def buttons(self):
+        return ["lock across"] if self.x is None else ["throw"]
+
+    def snap(self):
+        return self.pos
+
+    def tick(self):
+        if not 0 <= self.pos + self.step <= 4:
+            self.step = -self.step
+        self.pos += self.step
+
+    def press(self, number, pos):
+        if self.x is None:
+            self.x = pos
+            return
+        points = self.POINTS[abs(self.x - 2) + abs(pos - 2)]
+        self.x = None
+        self.score += 1
+        if points > self.total:
+            self.message = f"{points}. **bust!** you need {self.total} or less."
+            return
+        self.total -= points
+        self.message = f"**{points}!**"
+        if not self.total:
+            self.end(f"finished in {self.score} darts!")
+
+
+class Puzzle(Game):
+    about = "slide the tiles back into order."
+    label = "moves"
+    lower = True
+    SOLVED = ["🍎", "🍊", "🍋", "🍏", "🫐", "🍇", "🍓", "🍒", "⬛"]
+    MOVES = [("⬆️ up", 3), ("⬇️ down", -3), ("⬅️ left", 1), ("➡️ right", -1)]
+
+    def __init__(self):
+        super().__init__()
+        self.tiles = self.SOLVED[:]
+        while self.tiles == self.SOLVED:
+            for _ in range(40):
+                self.slide(random.randrange(4))
+        self.message = "slide tiles into the empty square."
+
+    def grid(self, tiles):
+        return "\n".join("".join(tiles[n:n + 3]) for n in (0, 3, 6))
+
+    def screen(self):
+        return (f"{self.grid(self.tiles)}\n\ngoal:\n{self.grid(self.SOLVED)}\n"
+                f"{self.message}")
+
+    def buttons(self):
+        return [text for text, _ in self.MOVES]
+
+    def slide(self, number) -> bool:
+        blank = self.tiles.index("⬛")
+        step = self.MOVES[number][1]
+        other = blank + step
+        if not 0 <= other < 9 or (abs(step) == 1 and other // 3 != blank // 3):
+            return False
+        self.tiles[blank], self.tiles[other] = self.tiles[other], "⬛"
+        return True
+
+    def press(self, number, seen):
+        if self.slide(number):
+            self.score += 1
+        if self.tiles == self.SOLVED:
+            self.end(f"**solved** in {self.score} moves!")
+
+
+GAMES = {
+    "bowling": Bowling, "cricket game": Cricket, "field hockey": FieldHockey,
+    "ice hockey": IceHockey, "lacrosse": Lacrosse, "ping pong": PingPong,
+    "badminton": Badminton, "boxing glove": Boxing, "goal net": GoalNet,
+    "flag in hole": Golf, "ice skate": Skating, "bullseye": Darts,
+    "puzzle piece": Puzzle,
+}
+
+
+def record(user_id: int, name: str) -> str:
+    """the saved best, ready to show."""
+    best = best_score(user_id, name)
+    if GAMES[name].lower:  # stored as a negative so the highest is the best
+        return f"`best score: {-best if best else 'none yet'}`"
+    return f"`high score: {best}`"
+
+
+async def play_game(interaction, view):
+    name, user_id = view.name, interaction.user.id
+    game = GAMES[name]()
+    latest, last_press = interaction, time.monotonic()
+    lock = asyncio.Lock()
+    buttons = [ui.Button(style=discord.ButtonStyle.secondary) for _ in range(5)]
+
+    def draw():
+        if not game.lower:
+            save_score(user_id, name, game.score)
+        elif game.finished:
+            save_score(user_id, name, -game.score)
+        if game.over:
+            body = f"{game.message}\n\n{game.label}: **{game.score}**"
+            shown = None
+        else:
+            body = f"{game.screen()}\n{game.label}: **{game.score}**"
+            labels = game.buttons()
+            for button, text in zip(buttons, labels):
+                button.label = text
+            shown = buttons[:len(labels)]
+        view.build(f"{body}\n{record(user_id, name)}", buttons=shown)
+
+    async def press(click, number):
+        nonlocal latest, last_press
+        seen = game.snap()
+        async with lock:
+            if game.over or number >= len(game.buttons()):
+                await click.response.defer()
+                return
+            latest, last_press = click, time.monotonic()
+            game.press(number, seen)
+            draw()
+            await click.response.edit_message(view=view)
+
+    for number, button in enumerate(buttons):
+        button.callback = lambda click, n=number: press(click, n)
+
+    async def loop():
+        while not game.over:
+            await asyncio.sleep(game.speed)
+            async with lock:
+                if game.over:
+                    break
+                if time.monotonic() - last_press > IDLE_LIMIT:
+                    game.end("game over, you were away.", finished=False)
+                else:
+                    game.tick()
+                draw()
+                try:
+                    await latest.edit_original_response(view=view)
+                except discord.HTTPException:
+                    break
+
+    draw()
+    await interaction.response.edit_message(view=view)
+    if game.ticks:
+        task = asyncio.create_task(loop())
+        running.add(task)
+        task.add_done_callback(running.discard)

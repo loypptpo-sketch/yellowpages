@@ -7,6 +7,7 @@ from discord.ext import commands
 
 from itemdata import items
 from specials import NOTE_ITEMS, USES, USE_TEXT, best_score, db, golf_best, get_high_score, get_note, owned
+from minigames import GAMES, record
 
 DB_PATH = Path(__file__).parent.parent / "yellowpages.db"
 YELLOW = 0xFFCC00
@@ -56,6 +57,9 @@ class ItemView(ui.LayoutView):
 
         if footer and self.name == "flying disc":
             body += f"\n\n`best score: {golf_best(self.owner_id)}`"
+
+        if footer and self.name in GAMES:
+            body += f"\n\n{record(self.owner_id, self.name)}"
 
         if footer:  # only on the card before it's used
             body += f"\n\n-# you own {amount} of this"
