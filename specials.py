@@ -697,11 +697,233 @@ async def use_sparkles(interaction, view):
     await show(interaction, view, f"sparkles are now {state}")
 
 
+# baseball and softball
+
+with db:
+    db.execute("CREATE TABLE IF NOT EXISTS highscores "
+               "(user_id INTEGER, game TEXT, score INTEGER, "
+               "PRIMARY KEY (user_id, game))")
+
+
+def best_score(user_id: int, game: str) -> int:
+    row = db.execute(
+        "SELECT score FROM highscores WHERE user_id = ? AND game = ?",
+        (user_id, game)).fetchone()
+    return row[0] if row else 0
+
+
+def save_score(user_id: int, game: str, score: int):
+    with db:
+        db.execute(
+            "INSERT INTO highscores VALUES (?, ?, ?) "
+            "ON CONFLICT(user_id, game) "
+            "DO UPDATE SET score = MAX(score, excluded.score)",
+            (user_id, game, score))
+
+
+async def play(interaction, view, game, labels: list):
+    """run a moving game: game has screen(), tick(), snap(), press(), over."""
+    latest, last_press = interaction, time.monotonic()
+    lock = asyncio.Lock()
+    buttons = [ui.Button(label=text, style=discord.ButtonStyle.secondary)
+               for text in labels]
+
+    def draw():
+        best = best_score(interaction.user.id, view.name)
+        body = (f"{game.screen()}\n\nscore: **{game.score}**\n"
+                f"`high score: {best}`")
+        view.build(body, buttons=None if game.over else buttons)
+
+    async def press(click, number):
+        nonlocal latest, last_press
+        seen = game.snap()  # what was on screen when you clicked
+        async with lock:
+            if game.over:
+                await click.response.defer()
+                return
+            latest, last_press = click, time.monotonic()
+            game.press(number, seen)
+            save_score(interaction.user.id, view.name, game.score)
+            draw()
+            await click.response.edit_message(view=view)
+
+    for number, button in enumerate(buttons):
+        button.callback = lambda click, n=number: press(click, n)
+
+    async def loop():
+        while not game.over:
+            await asyncio.sleep(GOALIE_SPEED)
+            async with lock:
+                if game.over:
+                    break
+                if time.monotonic() - last_press > IDLE_LIMIT:
+                    game.over, game.message = True, "game over!"
+                else:
+                    game.tick()
+                draw()
+                try:
+                    await latest.edit_original_response(view=view)
+                except discord.HTTPException:
+                    break
+
+    draw()
+    await interaction.response.edit_message(view=view)
+    task = asyncio.create_task(loop())
+    running.add(task)
+    task.add_done_callback(running.discard)
+
+
+class Baseball:
+    """swing as the ball gets close. three strikes and you're out."""
+
+    def __init__(self):
+        self.score = self.strikes = 0
+        self.over = False
+        self.message = "here comes the pitch!"
+        self.new_pitch()
+
+    def new_pitch(self):
+        self.pos = 0
+        self.kind = random.choice(["normal", "normal", "fast", "slow", "wild"])
+
+    def screen(self):
+        track = ["▫️"] * 5
+        track[self.pos] = "⚾"
+        warning = "\n⚠️ wild pitch, don't swing!" if self.kind == "wild" and not self.over else ""
+        field = "" if self.over else f"## {''.join(track)}🏏\n"
+        return f"{field}{self.message}{warning}\nstrikes: {self.strikes}/3"
+
+    def snap(self):
+        return self.pos, self.kind
+
+    def strike(self, why):
+        self.strikes += 1
+        self.over = self.strikes >= 3
+        self.message = f"{why} strike!" + (" you're out." if self.over else "")
+        self.new_pitch()
+
+    def press(self, number, seen):
+        pos, kind = seen
+        if kind == "wild":
+            self.strike("you swung at a wild one.")
+        elif pos < 2:
+            self.strike("too early.")
+        else:
+            name, points = {2: ("single", 1), 3: ("double", 2),
+                            4: ("home run", 4)}[pos]
+            self.score += points
+            self.message = f"**{name}!** +{points}"
+            self.new_pitch()
+
+    def tick(self):
+        if self.kind == "slow" and random.random() < 0.4:
+            return  # hangs in the air
+        step = 2 if self.kind == "fast" else 1
+        if self.pos < 4:
+            self.pos = min(4, self.pos + step)
+        elif self.kind == "wild":
+            self.message = "good eye, you let it go."
+            self.new_pitch()
+        else:
+            self.strike("it went past you.")
+
+
+class Softball:
+    """release the pitch at the bottom of the windmill."""
+
+    ARM = ["🕛", "🕒", "🕕", "🕘"]
+    PITCHES = ["fast", "rise", "drop"]
+
+    def __init__(self):
+        self.score = self.strikes = self.balls = self.pos = 0
+        self.thrown = []
+        self.over = False
+        self.message = "release at 🕕. mix up your pitches!"
+
+    def screen(self):
+        arm = "" if self.over else f"# {self.ARM[self.pos]} 🥎\n"
+        return (f"{arm}{self.message}\n"
+                f"strikes: {self.strikes}/3  balls: {self.balls}/4")
+
+    def snap(self):
+        return self.pos
+
+    def press(self, number, pos):
+        pitch = self.PITCHES[number]
+        repeated = self.thrown[-2:] == [pitch, pitch]
+        self.thrown.append(pitch)
+        if pos == 0:
+            self.over, self.message = True, "way off. **home run!** game over."
+        elif pos == 2 and repeated:
+            self.over = True
+            self.message = f"the batter expected another {pitch}. game over."
+        elif pos == 2:
+            self.strikes += 1
+            self.message = f"{pitch}ball... **strike!**"
+            if self.strikes == 3:
+                self.score += 1
+                self.strikes = self.balls = 0
+                self.message = "**strikeout!** next batter."
+        else:
+            self.balls += 1
+            self.message = "ball."
+            if self.balls == 4:
+                self.over, self.message = True, "you walked them. game over."
+        self.pos = 0
+
+    def tick(self):
+        self.pos = (self.pos + 1) % 4
+
+
+async def use_baseball(interaction, view):
+    await play(interaction, view, Baseball(), ["swing"])
+
+
+async def use_softball(interaction, view):
+    await play(interaction, view, Softball(), Softball.PITCHES)
+
+
+class Basketball:
+    """press the hoop the ball is on. one miss ends the run."""
+
+    def __init__(self):
+        self.score = 0
+        self.pos = random.randrange(3)
+        self.over = False
+        self.message = "shoot when you're ready!"
+
+    def screen(self):
+        hoops = "　".join("🏀" if n == self.pos else "⭕" for n in range(3))
+        court = "" if self.over else f"## {hoops}\n"
+        return f"{court}{self.message}"
+
+    def snap(self):
+        return self.pos
+
+    def press(self, number, pos):
+        if number == pos:
+            self.score += 10
+            self.message = "**swish!** +10"
+            self.tick()
+        else:
+            self.over, self.message = True, "**miss!** game over."
+
+    def tick(self):
+        self.pos = random.choice([n for n in range(3) if n != self.pos])
+
+
+async def use_basketball(interaction, view):
+    await play(interaction, view, Basketball(), SIDES)
+
+
 # the "on use" line shown on each card
 GLASS_TEXT = "search for items with colors. uses up the search cooldown."
 ALARM_TEXT = "set an alarm. i'll dm you when it goes off."
 HOURGLASS_TEXT = "start 15 minutes. i'll dm you when it's up."
 USE_TEXT = {
+    "basketball": "shoot the hoop the ball is on.",
+    "baseball": "bat until you get three strikes.",
+    "softball": "pitch and rack up strikeouts.",
     "sparkles": "turn sparkles on or off for your messages.",
     "soccer ball": "score in an empty goal until you get saved.",
     "die": "roll it for a number from 1 to 6.",
@@ -734,6 +956,9 @@ USE_TEXT = {
 
 # item name -> what its "use" button does
 USES = {
+    "basketball": use_basketball,
+    "baseball": use_baseball,
+    "softball": use_softball,
     "sparkles": use_sparkles,
     "soccer ball": use_soccer,
     "die": use_die,
