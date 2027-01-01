@@ -12,6 +12,7 @@ import discord
 from discord import ui
 
 from facts import BOOKS
+import outfit
 import sparkles  # also adds ✨ to the bot's messages
 from itemdata import items
 
@@ -80,6 +81,51 @@ def take(user_id: int, name: str, amount: int):
         "UPDATE inventory SET amount = amount - ? "
         "WHERE user_id = ? AND item = ?", (amount, user_id, name))
     db.execute("DELETE FROM inventory WHERE amount <= 0")
+    if owned(user_id, name) < 1:
+        db.execute("DELETE FROM outfit WHERE user_id = ? AND item = ?",
+                   (user_id, name))
+
+
+with db:
+    db.execute("CREATE TABLE IF NOT EXISTS outfit "
+               "(user_id INTEGER, slot TEXT, item TEXT, "
+               "PRIMARY KEY (user_id, slot))")
+
+
+def get_worn(user_id: int) -> dict:
+    rows = db.execute("SELECT slot, item FROM outfit WHERE user_id = ?",
+                      (user_id,)).fetchall()
+    return {slot: name for slot, name in rows if name in items}
+
+
+def listing(names: list) -> str:
+    """one line per item, with x2 and so on for repeats."""
+    return "\n".join(
+        label(n) + (f" x{names.count(n)}" if names.count(n) > 1 else "")
+        for n in dict.fromkeys(names))
+
+
+def do_search(user_id: int, first: str, seconds: int) -> list:
+    """a search with outfit boosts: saves the items and the cooldown."""
+    found, cut = outfit.roll_search(get_worn(user_id), first, seconds)
+    with db:
+        # an earlier "last search" time is what makes the wait shorter
+        db.execute("INSERT OR REPLACE INTO searches VALUES (?, ?)",
+                   (user_id, int(time.time()) - cut))
+        for name in found:
+            give(user_id, name)
+    return found
+
+
+def bonus(user_id: int) -> str:
+    """give the high heel extras and describe them."""
+    extra = outfit.extra_items(get_worn(user_id))
+    if not extra:
+        return ""
+    with db:
+        for name in extra:
+            give(user_id, name)
+    return f"\n\nyour high heel also found:\n{listing(extra)}"
 
 
 def label(name: str) -> str:
@@ -194,11 +240,14 @@ async def use_magnet(interaction, view):
 
     found = random.choices(METAL, k=random.randint(1, 3))
     with db:
-        db.execute("INSERT OR REPLACE INTO magnet VALUES (?, ?)", (user_id, now))
+        cut = outfit.cooldown_cut(get_worn(user_id), "magnet")
+        db.execute("INSERT OR REPLACE INTO magnet VALUES (?, ?)",
+                   (user_id, now - cut))
         for name in found:
             give(user_id, name)
     await show(interaction, view,
-               "your magnet picked up:\n" + "\n".join(map(label, found)))
+               "your magnet picked up:\n" + "\n".join(map(label, found))
+               + bonus(user_id))
 
 
 # package
@@ -212,7 +261,7 @@ async def use_package(interaction, view):
             give(user_id, name)
     await show(interaction, view,
                "you opened the package and found:\n"
-               + "\n".join(map(label, found)))
+               + "\n".join(map(label, found)) + bonus(user_id))
 
 
 # coin
@@ -258,7 +307,7 @@ class MirrorModal(ui.Modal, title="mirror"):
             take(user_id, "mirror", 1)
             give(user_id, name)
         await show(interaction, self.view,
-                   f"the mirror copied a {label(name)}, then broke")
+                   f"the mirror copied a {label(name)}, then broke{bonus(user_id)}")
 
 
 async def use_mirror(interaction, view):
@@ -289,12 +338,14 @@ async def use_printer(interaction, view):
 
     printed = random.choices(PAPER, k=random.randint(1, 3))
     with db:
+        cut = outfit.cooldown_cut(get_worn(user_id), "printer")
         db.execute("INSERT OR REPLACE INTO printer VALUES (?, ?)",
-                   (user_id, now))
+                   (user_id, now - cut))
         for name in printed:
             give(user_id, name)
     await show(interaction, view,
-               "your printer printed:\n" + "\n".join(map(label, printed)))
+               "your printer printed:\n" + "\n".join(map(label, printed))
+               + bonus(user_id))
 
 
 # magnifying glasses: a /search limited to one color
@@ -334,11 +385,8 @@ class ColorModal(ui.Modal, title="magnifying glass"):
         color = self.color.component.values[0]
         name = random.choice(
             [n for n, d in items.items() if d["color"] == color])
-        with db:
-            db.execute("INSERT OR REPLACE INTO searches VALUES (?, ?)",
-                       (user_id, int(time.time())))
-            give(user_id, name)
-        body = f"you searched for {color} and found a {label(name)}"
+        found = do_search(user_id, name, SEARCH_COOLDOWN)
+        body = f"you searched for {color} and found:\n{listing(found)}"
         if not searched:
             body += "\n-# use /item to find out more information"
         await show(interaction, self.view, body)
@@ -1332,7 +1380,7 @@ async def use_gift(interaction, view):
     with db:
         take(user_id, "wrapped gift", 1)
         give(user_id, name)
-    await show(interaction, view, f"you unwrapped a {label(name)}")
+    await show(interaction, view, f"you unwrapped a {label(name)}{bonus(user_id)}")
 
 
 # the "on use" line shown on each card
@@ -1417,6 +1465,36 @@ USES = {
     "left magnifying glass": use_magnifying_glass,
     "right magnifying glass": use_magnifying_glass,
 }
+
+
+# clothing: "use" puts it on or takes it off
+
+async def use_wear(interaction, view):
+    user_id, name = interaction.user.id, view.name
+    wearing = name in get_worn(user_id).values()
+    with db:
+        if wearing:
+            db.execute("DELETE FROM outfit WHERE user_id = ? AND item = ?",
+                       (user_id, name))
+        else:
+            # remove whatever overlaps, including both halves of a dress
+            worn = get_worn(user_id)
+            for slot in outfit.CLOTHES[name]:
+                if slot in worn:
+                    db.execute(
+                        "DELETE FROM outfit WHERE user_id = ? AND item = ?",
+                        (user_id, worn[slot]))
+            for slot in outfit.CLOTHES[name]:
+                db.execute("INSERT OR REPLACE INTO outfit VALUES (?, ?, ?)",
+                           (user_id, slot, name))
+    verb = "took off" if wearing else "put on"
+    await show(interaction, view, f"you {verb} the {label(name)}")
+
+
+for _name in outfit.CLOTHES:
+    if _name not in USES:  # the ice skate keeps its game and gets "wear" too
+        USES[_name] = use_wear
+        USE_TEXT[_name] = "wear it or take it off."
 
 
 # the games in minigames.py. imported last because they use the code above

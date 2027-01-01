@@ -8,6 +8,7 @@ from discord import app_commands, ui
 from discord.ext import commands
 
 from itemdata import items
+from specials import do_search, label, listing
 
 DB_PATH = Path(__file__).parent.parent / "yellowpages.db"
 COOLDOWN = 60 * 60  # 1 hour
@@ -48,19 +49,14 @@ class Search(commands.Cog):
                 ephemeral=True)
             return
 
-        name, item = random.choice(list(items.items()))
-        message = f"you found a ***{item['emoji']} {name}***"
+        name = random.choice(list(items))
+        found = do_search(interaction.user.id, name, COOLDOWN)
+        if len(found) == 1:
+            message = f"you found a {label(name)}"
+        else:
+            message = f"you found:\n{listing(found)}"
         if row is None:
             message += "\n-# use /item to find out more information"
-
-        with self.db:
-            self.db.execute(
-                "INSERT OR REPLACE INTO searches VALUES (?, ?)",
-                (interaction.user.id, now))
-            self.db.execute(
-                "INSERT INTO inventory VALUES (?, ?, 1) "
-                "ON CONFLICT(user_id, item) DO UPDATE SET amount = amount + 1",
-                (interaction.user.id, name))
 
         await interaction.response.send_message(view=text(message))
 

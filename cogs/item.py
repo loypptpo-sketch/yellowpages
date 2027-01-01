@@ -8,6 +8,8 @@ from discord.ext import commands
 from itemdata import items
 from specials import NOTE_ITEMS, USES, USE_TEXT, best_score, db, golf_best, get_high_score, get_note, owned
 from minigames import GAMES, record
+from outfit import BOOSTS, CLOTHES
+from specials import use_wear
 
 DB_PATH = Path(__file__).parent.parent / "yellowpages.db"
 YELLOW = 0xFFCC00
@@ -67,7 +69,10 @@ class ItemView(ui.LayoutView):
                           (self.owner_id,)).fetchone():
                 body += f"\n-# color: {data['color']}"
             if self.name in USE_TEXT:
-                body += f"\n-# on use, {USE_TEXT[self.name]}"
+                verb = "wear" if USES[self.name] is use_wear else "use"
+                body += f"\n-# on {verb}, {USE_TEXT[self.name]}"
+            if self.name in BOOSTS:
+                body += f"\n-# when worn, {BOOSTS[self.name]}"
 
         parts = [ui.Section(
             ui.TextDisplay(f"# {data['emoji']} {self.name}\n{body}"),
@@ -77,13 +82,27 @@ class ItemView(ui.LayoutView):
             parts.append(ui.Separator())
             parts.append(ui.ActionRow(*buttons))
         elif self.name in USES:
-            button = ui.Button(label="use", style=discord.ButtonStyle.secondary,
+            button = ui.Button(label="wear" if USES[self.name] is use_wear else "use",
+                               style=discord.ButtonStyle.secondary,
                                disabled=amount < 1)
             button.callback = self.use
             parts.append(ui.Separator())
-            parts.append(ui.ActionRow(button))
+            row = [button]
+            if self.name in CLOTHES and USES[self.name] is not use_wear:
+                wear = ui.Button(label="wear", disabled=amount < 1,
+                                 style=discord.ButtonStyle.secondary)
+                wear.callback = self.wear
+                row.append(wear)
+            parts.append(ui.ActionRow(*row))
 
         self.add_item(ui.Container(*parts, accent_colour=YELLOW))
+
+    async def wear(self, interaction: discord.Interaction):
+        if owned(interaction.user.id, self.name) < 1:
+            await interaction.response.send_message(
+                "you do not own this any more", ephemeral=True)
+            return
+        await use_wear(interaction, self)
 
     async def use(self, interaction: discord.Interaction):
         if owned(interaction.user.id, self.name) < 1:

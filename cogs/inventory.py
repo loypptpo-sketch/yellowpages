@@ -6,6 +6,8 @@ from discord import app_commands, ui
 from discord.ext import commands
 
 from itemdata import items
+from outfit import BOOSTS, SLOTS, fully_clothed
+from specials import get_worn
 
 DB_PATH = Path(__file__).parent.parent / "yellowpages.db"
 YELLOW = 0xFFCC00
@@ -19,7 +21,10 @@ class InventoryView(ui.LayoutView):
         self.viewer = viewer  # who ran the command, and can turn pages
         self.owned = owned  # [(name, amount), ...] already sorted
         self.page = 0
-        self.pages = max(1, (len(owned) + PER_PAGE - 1) // PER_PAGE)
+        self.worn = get_worn(owner.id)
+        self.first = 1 if self.worn else 0  # pages before the item list
+        self.pages = max(1, self.first
+                         + (len(owned) + PER_PAGE - 1) // PER_PAGE)
         self.message = None
 
         self.previous = ui.Button(emoji="⬅️", style=discord.ButtonStyle.secondary)
@@ -30,7 +35,8 @@ class InventoryView(ui.LayoutView):
 
     def build(self):
         self.clear_items()
-        start = self.page * PER_PAGE
+        start = (self.page - self.first) * PER_PAGE
+        start = max(0, start)
         entries = [
             f"{items[name]['emoji']} {name} - {amount}\n*{items[name]['description']}*"
             for name, amount in self.owned[start:start + PER_PAGE]
@@ -38,6 +44,8 @@ class InventoryView(ui.LayoutView):
         empty = ("nothing here yet. try /search" if self.owner.id == self.viewer.id
                  else "nothing here yet")
         body = "\n\n".join(entries) or empty
+        if self.page < self.first:
+            body = self.outfit_text()
         username = discord.utils.escape_markdown(self.owner.display_name)
 
         self.previous.disabled = self.page == 0
@@ -53,6 +61,19 @@ class InventoryView(ui.LayoutView):
             ui.ActionRow(self.previous, self.next),
             accent_colour=YELLOW,
         ))
+
+    def outfit_text(self) -> str:
+        lines = ["**outfit**"]
+        for slot in SLOTS:
+            name = self.worn.get(slot)
+            what = f"{items[name]['emoji']} {name}" if name else "nothing"
+            lines.append(f"{what} ∙ {slot}")
+        if fully_clothed(self.worn):
+            lines.append("-# fully clothed, +1 item found during search")
+        for name in dict.fromkeys(self.worn.values()):
+            if name in BOOSTS:
+                lines.append(f"-# {name}, {BOOSTS[name].rstrip('.')}")
+        return "\n".join(lines)
 
     async def turn(self, interaction: discord.Interaction, step: int):
         self.page = max(0, min(self.page + step, self.pages - 1))
