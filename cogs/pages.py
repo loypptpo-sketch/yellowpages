@@ -4,8 +4,8 @@ from discord.ext import commands
 
 from cogs.item import emoji_url
 from itemdata import items
-from outfit import BOOSTS, CLOTHES
-from specials import USE_TEXT, db, owned
+from outfit import BOOSTS
+from specials import USE_TEXT, db, owned, verb
 
 YELLOW = 0xFFCC00
 NAMES = sorted(items)
@@ -36,8 +36,7 @@ class PagesView(ui.LayoutView):
                           (self.user_id,)).fetchone():
                 text += f"\n-# color: {data['color']}"
             if name in USE_TEXT:
-                verb = "wear" if name in CLOTHES and name != "ice skate" else "use"
-                text += f"\n-# on {verb}, {USE_TEXT[name]}"
+                text += f"\n-# on {verb(name)}, {USE_TEXT[name]}"
             if name in BOOSTS:
                 text += f"\n-# when worn, {BOOSTS[name]}"
         else:

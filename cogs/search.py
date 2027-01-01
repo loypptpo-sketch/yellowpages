@@ -51,8 +51,10 @@ class Search(commands.Cog):
 
         name = random.choice(list(items))
         found = do_search(interaction.user.id, name, COOLDOWN)
-        if len(found) == 1:
-            message = f"you found a {label(name)}"
+        if not found:
+            message = "you found nothing"
+        elif len(found) == 1:
+            message = f"you found a {label(found[0])}"
         else:
             message = f"you found:\n{listing(found)}"
         if row is None:

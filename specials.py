@@ -107,8 +107,16 @@ def listing(names: list) -> str:
 
 def do_search(user_id: int, first: str, seconds: int) -> list:
     """a search with outfit boosts: saves the items and the cooldown."""
-    found, cut = outfit.roll_search(get_worn(user_id), first, seconds)
+    effects = food.active(user_id)
+    pool = food.search_pool(user_id, effects)
+    if first not in pool:
+        first = random.choice(pool)
+    found, cut = outfit.roll_search(get_worn(user_id), first, seconds, pool)
+    found = food.apply_effects(effects, found, pool)
     with db:
+        for kind in ("food", "drink"):
+            if kind in effects:
+                food.use_up(user_id, kind)
         # an earlier "last search" time is what makes the wait shorter
         db.execute("INSERT OR REPLACE INTO searches VALUES (?, ?)",
                    (user_id, int(time.time()) - cut))
@@ -238,8 +246,11 @@ async def use_magnet(interaction, view):
             ephemeral=True)
         return
 
-    found = random.choices(METAL, k=random.randint(1, 3))
+    extra = 5 if "magnet" in food.active(user_id) else 0
+    found = random.choices(METAL, k=random.randint(1, 3) + extra)
     with db:
+        if extra:
+            food.use_up(user_id, "magnet")
         cut = outfit.cooldown_cut(get_worn(user_id), "magnet")
         db.execute("INSERT OR REPLACE INTO magnet VALUES (?, ?)",
                    (user_id, now - cut))
@@ -386,7 +397,7 @@ class ColorModal(ui.Modal, title="magnifying glass"):
         name = random.choice(
             [n for n, d in items.items() if d["color"] == color])
         found = do_search(user_id, name, SEARCH_COOLDOWN)
-        body = f"you searched for {color} and found:\n{listing(found)}"
+        body = f"you searched for {color} and found:\n{listing(found) or 'nothing'}"
         if not searched:
             body += "\n-# use /item to find out more information"
         await show(interaction, self.view, body)
@@ -1495,6 +1506,25 @@ for _name in outfit.CLOTHES:
     if _name not in USES:  # the ice skate keeps its game and gets "wear" too
         USES[_name] = use_wear
         USE_TEXT[_name] = "wear it or take it off."
+
+
+# food and drink, in food.py
+YELLOW_CARD = 0xFFCC00
+
+
+def verb(name: str) -> str:
+    if USES.get(name) is use_wear:
+        return "wear"
+    if name in food.FOODS:
+        return "eat"
+    return "drink" if name in food.DRINKS else "use"
+
+
+import food  # noqa: E402
+
+for _name in food.EVERYTHING:
+    USES[_name] = food.consume
+    USE_TEXT[_name] = food.TEXT.get(_name, "enjoy it. uses it up.")
 
 
 # the games in minigames.py. imported last because they use the code above

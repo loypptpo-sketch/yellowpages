@@ -55,15 +55,16 @@ def fully_clothed(worn: dict) -> bool:
     return all(slot in worn for slot in SLOTS)
 
 
-def roll_search(worn: dict, first: str, seconds: int):
+def roll_search(worn: dict, first: str, seconds: int, pool: list = None):
     """return (every item found, seconds to take off the search cooldown)."""
+    pool = pool or list(items)
     found = [first]
     if fully_clothed(worn):
-        found.append(random.choice(list(items)))
+        found.append(random.choice(pool))
     if random.random() < 0.5 * strength(worn, "crown"):
-        found.append(random.choice(list(items)))
+        found.append(random.choice(pool))
     if random.random() < 0.1 * strength(worn, "hiking boot"):
-        found += random.choices(list(items), k=3)
+        found += random.choices(pool, k=3)
 
     copies = []
     for name in found:
