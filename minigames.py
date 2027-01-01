@@ -829,43 +829,6 @@ class Curling(Game):
         self.message = result
 
 
-class Slots(Game):
-    about = "spin the reels. the house has the edge."
-    label = "credits"
-    SYMBOLS = ["🍒", "🍋", "🔔", "⭐", "💎", "7️⃣"]
-    WEIGHTS = [8, 7, 5, 3, 2, 1]        # chances on each reel, out of 26
-    TRIPLES = [8, 6, 12, 40, 100, 500]  # times your bet
-    TWO_CHERRIES = 2
-    BET = 5
-
-    def __init__(self):
-        super().__init__()
-        self.score = 100
-        self.reels = ["❔"] * 3
-        self.message = f"each spin costs {self.BET} credits."
-
-    def screen(self):
-        return f"## {' | '.join(self.reels)}\n{self.message}"
-
-    def buttons(self):
-        return ["spin", "cash out"]
-
-    def press(self, number, seen):
-        if number == 1:
-            return self.end(f"you left with {self.score} credits.")
-        self.score -= self.BET
-        self.reels = random.choices(self.SYMBOLS, self.WEIGHTS, k=3)
-        times = 0
-        if len(set(self.reels)) == 1:
-            times = self.TRIPLES[self.SYMBOLS.index(self.reels[0])]
-        elif self.reels.count("🍒") == 2:
-            times = self.TWO_CHERRIES
-        self.score += times * self.BET
-        self.message = f"**you won {times * self.BET}!**" if times else "no win."
-        if self.score < self.BET:
-            self.end(f"{' | '.join(self.reels)}\nout of credits.")
-
-
 class Snake(Game):
     about = "play snake."
     ticks = True
@@ -957,7 +920,7 @@ class Runner(Game):
 
 
 GAMES = {
-    "slot machine": Slots, "joystick": Snake, "video game": Runner,
+    "joystick": Snake, "video game": Runner,
     "skis": Skiing, "sled": Sled, "curling stone": Curling,
     "bowling": Bowling, "cricket game": Cricket, "field hockey": FieldHockey,
     "ice hockey": IceHockey, "lacrosse": Lacrosse, "ping pong": PingPong,

@@ -1515,6 +1515,8 @@ YELLOW_CARD = 0xFFCC00
 def verb(name: str) -> str:
     if USES.get(name) is use_wear:
         return "wear"
+    if name in money.EXCHANGE and name != "coin":
+        return "exchange"
     if name in food.FOODS:
         return "eat"
     return "drink" if name in food.DRINKS else "use"
@@ -1525,6 +1527,24 @@ import food  # noqa: E402
 for _name in food.EVERYTHING:
     USES[_name] = food.consume
     USE_TEXT[_name] = food.TEXT.get(_name, "enjoy it. uses it up.")
+
+
+# money, in money.py
+import money  # noqa: E402
+
+for _name in money.DAILY:
+    USES[_name] = money.claim
+    USE_TEXT[_name] = money.text_for(_name)
+for _name in money.EXCHANGE:
+    if _name == "coin":  # keeps its flip and gets "exchange" as well
+        USE_TEXT[_name] += " exchange: " + money.text_for(_name)
+    else:
+        USES[_name] = money.exchange
+        USE_TEXT[_name] = money.text_for(_name)
+
+
+USES["slot machine"] = money.spin
+USE_TEXT["slot machine"] = "spin the reels for 10 dollars."
 
 
 # the games in minigames.py. imported last because they use the code above

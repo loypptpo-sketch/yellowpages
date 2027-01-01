@@ -11,6 +11,7 @@ from minigames import GAMES, record
 from outfit import BOOSTS, CLOTHES
 from specials import use_wear, verb
 from food import SHARES, share
+from money import exchange
 
 DB_PATH = Path(__file__).parent.parent / "yellowpages.db"
 YELLOW = 0xFFCC00
@@ -98,9 +99,17 @@ class ItemView(ui.LayoutView):
                                   style=discord.ButtonStyle.secondary)
                 extra.callback = self.share
                 row.append(extra)
+            if self.name == "coin":
+                trade = ui.Button(label="exchange", disabled=amount < 2,
+                                  style=discord.ButtonStyle.secondary)
+                trade.callback = self.exchange
+                row.append(trade)
             parts.append(ui.ActionRow(*row))
 
         self.add_item(ui.Container(*parts, accent_colour=YELLOW))
+
+    async def exchange(self, interaction: discord.Interaction):
+        await exchange(interaction, self)
 
     async def share(self, interaction: discord.Interaction):
         if owned(interaction.user.id, self.name) < 1:
