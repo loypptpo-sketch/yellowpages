@@ -4,13 +4,15 @@ import random
 import discord
 from discord import ui
 
+from specials import best_score, save_score
+
 try:
     import chess
 except ImportError:  # pip install chess
     chess = None
 
 RANKS = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"]
-SUITS = ["♠️", "♥️", "♦️", "♣️"]
+SUITS = ["♠", "♥", "♦", "♣"]
 
 
 def deck():
@@ -20,7 +22,7 @@ def deck():
 
 
 def show_cards(cards):
-    return "  ".join(r + s for r, s in cards) or "no cards"
+    return " ".join(f"`{r}{s}`" for r, s in cards) or "no cards"
 
 
 class Base:
@@ -36,6 +38,11 @@ class Base:
 
     def hand(self, p):
         return ""
+
+    def tag(self, p):
+        """a player's name, marked if it's their turn."""
+        mark = "  ◀" if self.over is None and self.turn == p else ""
+        return f"**{self.names[p]}**{mark}"
 
     def bot_move(self, p):
         self.act(p, random.choice(self.actions(p))[1])
@@ -66,7 +73,7 @@ class Rps(Base):
 
     def public(self):
         if not self.over:
-            return "both players, make your choice."
+            return f"**{self.names[0]}** vs **{self.names[1]}**\n-# make your choice"
         return "\n".join(f"{n}: {self.CHOICES[c]}"
                          for n, c in zip(self.names, self.picks))
 
@@ -107,14 +114,14 @@ class Blackjack(Base):
 
     def public(self):
         lines = []
-        for p, name in enumerate(self.names):
+        for p in (1, 0):  # the opponent sits at the top
             cards = self.hands[p]
             if p == self.bot and self.turn == 0 and not self.over:
-                lines.append(f"{name}: {show_cards(cards[:1])}  🂠")
+                lines.append(f"{self.tag(p)}\n{show_cards(cards[:1])} `??`")
             else:
-                lines.append(f"{name}: {show_cards(cards)} "
-                             f"({self.value(cards)})")
-        return "\n".join(lines)
+                lines.append(f"{self.tag(p)} ∙ {self.value(cards)}\n"
+                             f"{show_cards(cards)}")
+        return "\n\n".join(lines)
 
 
 class GoFish(Base):
@@ -167,9 +174,9 @@ class GoFish(Base):
 
     def public(self):
         scores = "\n".join(
-            f"{n}: {self.books[p]} books, {len(self.hands[p])} cards"
-            for p, n in enumerate(self.names))
-        return f"{scores}\ndeck: {len(self.deck)}\n{self.last}"
+            f"{self.tag(p)} ∙ {self.books[p]} books ∙ "
+            f"{len(self.hands[p])} cards" for p in range(2))
+        return f"deck: {len(self.deck)}\n\n{scores}\n-# {self.last}"
 
 
 class Poker(Base):
@@ -236,9 +243,9 @@ class Poker(Base):
 
     def public(self):
         if self.over:
-            return "\n".join(f"{n}: {self.hand(p)}"
-                             for p, n in enumerate(self.names))
-        return f"{self.names[self.turn]} is choosing cards to swap."
+            return "\n\n".join(f"{self.tag(p)}\n{self.hand(p)}"
+                               for p in range(2))
+        return "\n".join(self.tag(p) for p in range(2)) + "\n-# swapping cards"
 
 
 class Eights(Base):
@@ -287,62 +294,10 @@ class Eights(Base):
         self.act(p, random.choice(moves[1:] or moves)[1])
 
     def public(self):
-        counts = ", ".join(f"{n}: {len(self.hands[p])}"
-                           for p, n in enumerate(self.names))
-        return (f"top card: {show_cards(self.pile[-1:])}\nsuit: {self.suit}\n"
-                f"cards left: {counts}\n{self.last}")
-
-
-class Memory(Base):
-    title, columns = "memory match", 4
-
-    def __init__(self, names):
-        super().__init__(names)
-        self.tiles = ["🍎", "🍋", "🍇", "🍓", "⭐", "🎲", "🔔", "🎈"] * 2
-        random.shuffle(self.tiles)
-        self.found, self.up, self.miss = set(), [], []
-        self.seen, self.score = set(), [0, 0]
-
-    def actions(self, p):
-        return [(str(n + 1), str(n)) for n in range(16)
-                if n not in self.found and n not in self.up]
-
-    def act(self, p, key):
-        n = int(key)
-        self.miss = []
-        self.up.append(n)
-        self.seen.add(n)
-        if len(self.up) < 2:
-            return
-        a, b = self.up
-        self.up = []
-        if self.tiles[a] == self.tiles[b]:
-            self.found |= {a, b}
-            self.score[p] += 1
-            if len(self.found) == 16:
-                x, y = self.score
-                self.win(None if x == y else 0 if x > y else 1)
-        else:
-            self.miss, self.turn = [a, b], 1 - p
-
-    def bot_move(self, p):
-        free = [int(k) for _, k in self.actions(p)]
-        known = [n for n in free if n in self.seen]
-        wanted = [self.tiles[n] for n in self.up]
-        match = [n for n in known if self.tiles[n] in wanted]
-        # it only remembers some of the time, so it can be beaten
-        if match and random.random() < 0.6:
-            self.act(p, str(match[0]))
-        else:
-            self.act(p, str(random.choice(free)))
-
-    def public(self):
-        shown = self.found | set(self.up) | set(self.miss)
-        grid = "\n".join("".join(
-            self.tiles[n] if n in shown else "⬛"
-            for n in range(row, row + 4)) for row in range(0, 16, 4))
-        score = ", ".join(f"{n}: {s}" for n, s in zip(self.names, self.score))
-        return f"{grid}\n{score}"
+        counts = "\n".join(f"{self.tag(p)} ∙ {len(self.hands[p])} cards"
+                           for p in range(2))
+        return (f"top card {show_cards(self.pile[-1:])}  suit {self.suit}\n\n"
+                f"{counts}\n-# {self.last}")
 
 
 class Chess(Base):
@@ -383,34 +338,31 @@ class Chess(Base):
         self.act(p, max(self.board.legal_moves, key=worth).uci())
 
     def public(self):
-        grid = str(self.board).split("\n")
-        rows = "\n".join(f"{8 - n} {line}" for n, line in enumerate(grid))
-        return (f"```\n{rows}\n  a b c d e f g h\n```"
-                f"capitals are white.\n{self.last}")
+        grid = self.board.unicode(empty_square="·", invert_color=True)
+        rows = "\n".join(f"{8 - n} {line}"
+                         for n, line in enumerate(grid.split("\n")))
+        return (f"{self.tag(1)} ∙ black\n```\n{rows}\n  a b c d e f g h\n```\n"
+                f"{self.tag(0)} ∙ white\n-# {self.last}")
 
 
 GAMES = {"scissors": Rps, "spade suit": Blackjack, "heart suit": GoFish,
-         "diamond suit": Poker, "club suit": Eights, "chess pawn": Chess,
-         "framed picture": Memory}
+         "diamond suit": Poker, "club suit": Eights, "chess pawn": Chess}
 
 
 def button(text, action, **kwargs):
-    b = ui.Button(label=text, style=discord.ButtonStyle.secondary, **kwargs)
+    kwargs.setdefault("style", discord.ButtonStyle.secondary)
+    b = ui.Button(label=text, **kwargs)
     b.callback = action
     return b
+
+
+async def nope(interaction, message):
+    await interaction.response.send_message(message, ephemeral=True)
 
 
 def controls(game, p, run):
     """buttons or a dropdown for whatever this player can do."""
     actions = game.actions(p)
-    if game.columns:
-        flips = dict((int(k), k) for _, k in actions)
-        width = game.columns
-        return [ui.ActionRow(*[
-            button(str(n + 1), lambda i, k=str(n): run(i, k),
-                   disabled=n not in flips)
-            for n in range(row, row + width)])
-            for row in range(0, width * width, width)]
     if len(actions) <= 5 and not game.multi:
         return [ui.ActionRow(*[
             button(text, lambda i, k=key: run(i, k)) for text, key in actions])]
@@ -438,32 +390,31 @@ class MoveModal(ui.Modal, title="your move"):
                        typed=True)
 
 
-class Table(ui.LayoutView):
-    def __init__(self, cls, users):
-        super().__init__(timeout=3600)
+class Match:
+    """one game, drawn on the owner's item card."""
+
+    def __init__(self, view, cls, users, card):
+        self.view, self.cls, self.users, self.card = view, cls, users, card
         self.ids = [u.id if u else None for u in users]
+        bot_name = "dealer" if cls is Blackjack else "bot"
         self.game = cls([discord.utils.escape_markdown(u.display_name)
-                         if u else "bot" for u in users])
+                         if u else bot_name for u in users])
         if None in self.ids and cls is Blackjack:
             self.game.bot = 1
-        self.message = None
-        self.draw()
+        self.dead = False  # set when a rematch replaces this game
+        view.guests = {i for i in self.ids if i}
 
     def draw(self):
-        self.clear_items()
         game = self.game
-        turn = ("" if game.hidden and not game.over else
-                f"\n**{game.names[game.turn]}'s turn**")
-        parts = [ui.TextDisplay(f"## {game.title}"), ui.Separator(),
-                 ui.TextDisplay(game.public()
-                                + (f"\n{game.over}" if game.over else turn))]
-        if not game.over:
-            parts.append(ui.Separator())
-            if game.hidden:
-                parts.append(ui.ActionRow(button("my hand", self.private)))
-            else:
-                parts += controls(game, game.turn, self.run)
-        self.add_item(ui.Container(*parts, accent_colour=0xFFCC00))
+        body = f"-# {game.title}\n{game.public()}"
+        if game.over:
+            body += f"\n\n{game.over}"
+            rows = [ui.ActionRow(button("rematch", self.rematch))]
+        elif game.hidden:
+            rows = [ui.ActionRow(button("my hand", self.private))]
+        else:
+            rows = controls(game, game.turn, self.run)
+        self.view.build(body, rows=rows)
 
     def seat(self, user_id):
         return self.ids.index(user_id) if user_id in self.ids else None
@@ -477,86 +428,147 @@ class Table(ui.LayoutView):
         self.draw()
 
     async def run(self, interaction, key, typed=False):
-        """a move made on the public message."""
         p = self.seat(interaction.user.id)
-        if p is None or not self.game.can_act(p):
-            await interaction.response.send_message(
-                "it's not your turn", ephemeral=True)
+        if self.dead or p is None or not self.game.can_act(p):
+            await nope(interaction, "it's not your turn")
         elif key == "move" and not typed:
             await interaction.response.send_modal(MoveModal(self.run))
         else:
             self.apply(p, key)
-            await interaction.response.edit_message(view=self)
+            await interaction.response.edit_message(view=self.view)
+
+    async def rematch(self, interaction):
+        if self.seat(interaction.user.id) is None or self.dead:
+            return await nope(interaction, "you weren't in this game")
+        self.dead = True
+        again = Match(self.view, self.cls, self.users, self.card)
+        again.draw()
+        await interaction.response.edit_message(view=self.view)
 
     def panel(self, p):
+        """the private hand, which only its owner can see."""
         view = ui.LayoutView(timeout=600)
         hand = self.game.hand(p)
-        text = f"your hand:\n{hand}" if hand else "make your choice."
-        view.add_item(ui.TextDisplay(text))
-        if self.game.can_act(p):
+        view.add_item(ui.TextDisplay(
+            f"**your hand**\n{hand}" if hand else "**make your choice**"))
+        if self.game.can_act(p) and not self.dead:
             async def run(interaction, key):
-                if not self.game.can_act(p):
+                if self.dead or not self.game.can_act(p):
                     return await interaction.response.defer()
                 self.apply(p, key)
                 await interaction.response.edit_message(view=self.panel(p))
-                if self.message:
-                    await self.message.edit(view=self)
+                try:
+                    await self.card.edit(view=self.view)
+                except discord.HTTPException:
+                    pass
+            view.add_item(ui.Separator())
             for row in controls(self.game, p, run):
                 view.add_item(row)
         else:
-            view.add_item(ui.TextDisplay("wait for your turn, then press "
-                                         "my hand again."))
+            view.add_item(ui.TextDisplay(
+                "-# wait for your turn, then press my hand again."))
         return view
 
     async def private(self, interaction):
         p = self.seat(interaction.user.id)
         if p is None:
-            await interaction.response.send_message(
-                "you're not in this game", ephemeral=True)
+            await nope(interaction, "you're not in this game")
         else:
             await interaction.response.send_message(
                 view=self.panel(p), ephemeral=True)
 
 
-async def start(interaction, users, cls):
-    table = Table(cls, users)
-    await interaction.response.send_message(view=table)
-    sent = await interaction.original_response()
-    # edit through the channel so it still works after 15 minutes
-    table.message = interaction.channel.get_partial_message(sent.id)
+def memory_best(user_id):
+    best = best_score(user_id, "framed picture")  # stored as a negative
+    return f"`best: {f'{-best} moves' if best else 'none yet'}`"
 
 
-class Invite(ui.LayoutView):
-    def __init__(self, host, cls):
-        super().__init__(timeout=600)
-        self.host, self.cls, self.taken = host, cls, False
-        self.add_item(ui.Container(
-            ui.TextDisplay(f"press to play {cls.title} with {host.mention}"),
-            ui.ActionRow(button("play", self.join)), accent_colour=0xFFCC00))
+async def play_memory(interaction, view):
+    user_id = interaction.user.id
+    tiles = ["🍎", "🍋", "🍇", "🍓", "⭐", "🎲", "🔔", "🎈"] * 2
+    random.shuffle(tiles)
+    found, up, moves = set(), [], 0
 
-    async def join(self, interaction):
-        if interaction.user.id == self.host.id or self.taken:
-            return await interaction.response.send_message(
-                "waiting for someone else" if not self.taken
-                else "that game already started", ephemeral=True)
-        self.taken = True
-        await start(interaction, [self.host, interaction.user], self.cls)
+    def draw():
+        done = len(found) == 16
+        head = "**solved!**" if done else f"pairs: {len(found) // 2}/8"
+        rows = [ui.ActionRow(*[
+            button(None, lambda i, n=n: flip(i, n),
+                   emoji=tiles[n] if n in found or n in up else "❔",
+                   style=discord.ButtonStyle.success if n in found
+                   else discord.ButtonStyle.secondary,
+                   disabled=n in found)
+            for n in range(start, start + 4)]) for start in range(0, 16, 4)]
+        if done:
+            rows.append(ui.ActionRow(button(
+                "play again", lambda i: play_memory(i, view))))
+        view.build(f"-# memory match\n{head} ∙ moves: {moves}\n"
+                   f"{memory_best(user_id)}", rows=rows)
+
+    async def flip(click, n):
+        nonlocal moves
+        if len(up) == 2:  # hide the last miss
+            up.clear()
+        if n in found or n in up:
+            return await click.response.defer()
+        up.append(n)
+        if len(up) == 2:
+            moves += 1
+            if tiles[up[0]] == tiles[up[1]]:
+                found.update(up)
+                up.clear()
+                if len(found) == 16:
+                    save_score(user_id, "framed picture", -moves)
+        draw()
+        await click.response.edit_message(view=view)
+
+    view.guests = set()
+    draw()
+    await interaction.response.edit_message(view=view)
 
 
 async def use_game(interaction, view):
-    cls = GAMES[view.name]
+    cls, host = GAMES[view.name], interaction.user
     if cls is Chess and chess is None:
-        return await interaction.response.send_message(
-            "chess needs: pip install chess", ephemeral=True)
+        return await nope(interaction, "chess needs: pip install chess")
+    taken = False
+
+    def choose():
+        view.guests, view.open = set(), False
+        view.build(f"-# {cls.title}\nwho do you want to play?", rows=[
+            ui.ActionRow(button("bot", versus_bot),
+                         button("player", versus_player))])
+
+    async def begin(click, opponent):
+        view.open = False
+        match = Match(view, cls, [host, opponent], click.message)
+        match.draw()
+        await click.response.edit_message(view=view)
 
     async def versus_bot(click):
-        await start(click, [click.user, None], cls)
+        await begin(click, None)
 
     async def versus_player(click):
-        await click.response.send_message(
-            view=Invite(click.user, cls),
-            allowed_mentions=discord.AllowedMentions.none())
+        nonlocal taken
+        taken, view.open = False, True  # anyone may press join
+        name = discord.utils.escape_markdown(host.display_name)
+        view.build(f"-# {cls.title}\n**{name}** is looking for an opponent",
+                   rows=[ui.ActionRow(button("join", join),
+                                      button("cancel", cancel))])
+        await click.response.edit_message(view=view)
 
-    view.build(f"who do you want to play {cls.title} with?", buttons=[
-        button("bot", versus_bot), button("player", versus_player)])
+    async def join(click):
+        nonlocal taken
+        if click.user.id == host.id or taken:
+            return await nope(click, "waiting for someone else")
+        taken = True
+        await begin(click, click.user)
+
+    async def cancel(click):
+        if click.user.id != host.id:
+            return await nope(click, "only the host can cancel")
+        choose()
+        await click.response.edit_message(view=view)
+
+    choose()
     await interaction.response.edit_message(view=view)

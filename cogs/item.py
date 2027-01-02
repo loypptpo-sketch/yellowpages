@@ -12,6 +12,8 @@ from outfit import BOOSTS, CLOTHES
 from specials import use_wear, verb
 from food import SHARES, share
 from money import exchange
+from cards import memory_best
+from specials import puffs
 
 DB_PATH = Path(__file__).parent.parent / "yellowpages.db"
 YELLOW = 0xFFCC00
@@ -35,10 +37,11 @@ class ItemView(ui.LayoutView):
     def __init__(self, owner_id: int, name: str, amount: int):
         super().__init__(timeout=None)
         self.owner_id = owner_id
+        self.guests, self.open = set(), False  # who else may press buttons
         self.name = name
         self.build(f"*{items[name]['description']}*", footer=True)
 
-    def build(self, body: str, footer: bool = False, buttons: list = None):
+    def build(self, body: str, footer: bool = False, buttons: list = None, rows: list = None, status: str = None):
         """draw the card. the title, thumbnail and button stay, only body changes."""
         self.clear_items()
         data = items[self.name]
@@ -65,6 +68,11 @@ class ItemView(ui.LayoutView):
         if footer and self.name in GAMES:
             body += f"\n\n{record(self.owner_id, self.name)}"
 
+        if footer and self.name == "framed picture":
+            body += f"\n\n{memory_best(self.owner_id)}"
+        if footer and self.name == "cigarette":
+            body += f"\n\n`times smoked: {puffs(self.owner_id)}`"
+
         if footer:  # only on the card before it's used
             body += f"\n\n-# you own {amount} of this"
             if db.execute("SELECT 1 FROM palette WHERE user_id = ?",
@@ -79,7 +87,13 @@ class ItemView(ui.LayoutView):
             ui.TextDisplay(f"# {data['emoji']} {self.name}\n{body}"),
             accessory=ui.Thumbnail(emoji_url(data["emoji"])),
         )]
-        if buttons:  # a minigame's own buttons, in place of "use"
+        if status:
+            parts += [ui.Separator(), ui.TextDisplay(status)]
+
+        if rows:  # a game's own rows, in place of "use"
+            parts.append(ui.Separator())
+            parts += rows
+        elif buttons:  # a minigame's own buttons, in place of "use"
             parts.append(ui.Separator())
             parts.append(ui.ActionRow(*buttons))
         elif self.name in USES:
@@ -134,7 +148,8 @@ class ItemView(ui.LayoutView):
         await USES[self.name](interaction, self)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user.id == self.owner_id:
+        if (interaction.user.id == self.owner_id or self.open
+                or interaction.user.id in self.guests):
             return True
         await interaction.response.send_message(
             "this isn't your item", ephemeral=True)

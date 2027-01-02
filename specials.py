@@ -649,6 +649,30 @@ async def use_mantel_clock(interaction, view):
     await show(interaction, view, "\n".join(lines))
 
 
+# the layout every sport shares
+SUBTITLES = {
+    "soccer ball": "penalty shootout", "baseball": "batting",
+    "softball": "pitching", "basketball": "hot hand",
+    "volleyball": "rally", "rugby football": "try run",
+    "american football": "field goal", "tennis ball": "tennis",
+    "flying disc": "disc golf",
+}
+
+
+def sport_card(view, field, score, best, buttons, over, new_best=False):
+    head = f"-# {SUBTITLES.get(view.name, view.name)}"
+    status = f"{score} ∙ {best}"
+    if over:
+        if new_best:
+            status += " ∙ 🎉 new best!"
+        again = ui.Button(label="play again",
+                          style=discord.ButtonStyle.secondary)
+        again.callback = view.use
+        buttons = [again]
+        head += "\n### game over"
+    view.build(f"{head}\n{field}", buttons=buttons, status=status)
+
+
 # soccer: endless shootout, the run ends when a goalie saves your shot
 
 SIDES = ["left", "middle", "right"]
@@ -697,16 +721,17 @@ async def use_soccer(interaction, view):
                                 if len(keepers) == 2 else [0, 1, 2])
             keepers = {0, 1, 2} - {gap}
 
+    start = get_high_score(user_id)
+
     def draw():
         best = get_high_score(user_id)
         if over:
-            body = (f"{message}\ngoals: {goals}. score: **{score}**\n\n"
-                    f"`high score: {best}`")
+            field = f"{message}\ngoals **{goals}**"
         else:
             net = "　".join("🧤" if g in keepers else "🥅" for g in range(3))
-            body = (f"## {net}\n{message}\n\n"
-                    f"goals: {goals}. score: **{score}**\n`high score: {best}`")
-        view.build(body, buttons=None if over else buttons)
+            field = f"## {net}\n{message}"
+        sport_card(view, field, f"score **{score}**", f"best **{best}**",
+                   buttons, over, best > start)
 
     async def shoot(click, shot):
         nonlocal goals, score, message, over, latest, last_shot
@@ -797,11 +822,12 @@ async def play(interaction, view, game, labels: list):
     buttons = [ui.Button(label=text, style=discord.ButtonStyle.secondary)
                for text in labels]
 
+    start = best_score(interaction.user.id, view.name)
+
     def draw():
         best = best_score(interaction.user.id, view.name)
-        body = (f"{game.screen()}\n\nscore: **{game.score}**\n"
-                f"`high score: {best}`")
-        view.build(body, buttons=None if game.over else buttons)
+        sport_card(view, game.screen(), f"score **{game.score}**",
+                   f"best **{best}**", buttons, game.over, best > start)
 
     async def press(click, number):
         nonlocal latest, last_press
@@ -859,9 +885,11 @@ class Baseball:
     def screen(self):
         track = ["▫️"] * 5
         track[self.pos] = "⚾"
-        warning = "\n⚠️ wild pitch, don't swing!" if self.kind == "wild" and not self.over else ""
+        warning = ("\n⚠️ wild pitch, don't swing!"
+                   if self.kind == "wild" and not self.over else "")
         field = "" if self.over else f"## {''.join(track)}🏏\n"
-        return f"{field}{self.message}{warning}\nstrikes: {self.strikes}/3"
+        dots = "🔴" * self.strikes + "⚪" * (3 - self.strikes)
+        return f"{field}{self.message}{warning}\nstrikes {dots}"
 
     def snap(self):
         return self.pos, self.kind
@@ -912,8 +940,9 @@ class Softball:
 
     def screen(self):
         arm = "" if self.over else f"# {self.ARM[self.pos]} 🥎\n"
-        return (f"{arm}{self.message}\n"
-                f"strikes: {self.strikes}/3  balls: {self.balls}/4")
+        strikes = "🔴" * self.strikes + "⚪" * (3 - self.strikes)
+        balls = "🟢" * self.balls + "⚪" * (4 - self.balls)
+        return f"{arm}{self.message}\nstrikes {strikes}  balls {balls}"
 
     def snap(self):
         return self.pos
@@ -997,13 +1026,14 @@ class Volleyball:
         self.message = "here it comes!"
 
     def screen(self):
-        court = ""
-        if not self.over:
-            sky = ["▫️"] * 4
-            sky[self.pos] = "🏐"
-            court = "\n".join(sky) + "\n🙌\n"
-            court += f"**{self.TOUCHES[self.touch]}** next\n"
-        return f"{court}{self.message}"
+        if self.over:
+            return self.message
+        sky = ["▫️"] * 4
+        sky[self.pos] = "🏐"
+        order = " → ".join(f"**{t}**" if n == self.touch else t
+                           for n, t in enumerate(self.TOUCHES))
+        court = "\n".join(sky)
+        return f"{court}\n🙌\n{order}\n{self.message}"
 
     def snap(self):
         return self.pos
@@ -1109,14 +1139,13 @@ class FieldGoal:
     def screen(self):
         if self.over:
             return self.message
-        wind = ["strong ⬅️", "light ⬅️", "calm", "light ➡️",
-                "strong ➡️"][self.wind + 2]
-        text = f"## 🥅\n💨 wind: {wind}\n## 🏈\n{self.yards} yards"
+        wind = ["⬅️⬅️", "⬅️", "calm", "➡️", "➡️➡️"][self.wind + 2]
+        text = f"{self.yards} yard kick\n## ⬛🥅⬛\n💨 {wind}\n## ⬛🏈⬛"
         if self.yards >= 45:
-            meter = ["▫️"] * 5
+            meter = ["⬛"] * 5
             meter[2] = "🟩"
             meter[self.power] = "🔶"
-            text += f"\npower: {''.join(meter)}  kick near the middle!"
+            text += f"\npower {''.join(meter)}  kick near the middle!"
         return f"{text}\n{self.message}"
 
     def snap(self):
@@ -1166,7 +1195,7 @@ class Tennis:
             if self.you == self.bot:
                 return "deuce"
             return "your advantage" if self.you > self.bot else "their advantage"
-        return f"you {self.CALLS[self.you]} - {self.CALLS[self.bot]} them"
+        return f"you **{self.CALLS[self.you]}** ∙ **{self.CALLS[self.bot]}** them"
 
     def screen(self):
         if self.over:
@@ -1280,9 +1309,9 @@ async def use_disc_golf(interaction, view):
         return b
 
     def draw():
-        best = f"`best score: {golf_best(user_id)}`"
+        best = f"best **{golf_best(user_id)}**"
         if over:
-            view.build(f"{message}\nround over: **{total} throws**\n\n{best}")
+            sport_card(view, message, f"throws **{total}**", best, None, True)
             return
         length, wind, _ = course[hole]
         done = min(5, max(0, (length - left) * 6 // length))
@@ -1294,10 +1323,12 @@ async def use_disc_golf(interaction, view):
             buttons = [button(f"{d} {m}m", pick(d)) for d, m in DISCS.items()]
         else:
             buttons = [button(text, throw(curve)) for text, curve in CURVES]
-        view.build(
-            f"{track}\nhole {hole + 1}/9, {left} m to go\n"
-            f"💨 wind: {winds[wind]}\n🌳 tree: {trees[tree()]}\n\n"
-            f"{message}\nthrows: {total}\n{best}", buttons=buttons)
+        holes = "🟩" * hole + "⬛" * (9 - hole)
+        sport_card(
+            view,
+            f"{holes}\nhole {hole + 1}/9\n{track}\n**{left} m** to go ∙ "
+            f"💨 {winds[wind]}\n🌳 tree: {trees[tree()]}\n\n{message}",
+            f"throws **{total}**", best, buttons, False)
 
     def pick(name):
         async def action(click):
@@ -1525,6 +1556,10 @@ YELLOW_CARD = 0xFFCC00
 def verb(name: str) -> str:
     if USES.get(name) is use_wear:
         return "wear"
+    if name in ("seedling", "red mushroom"):
+        return "plant" if name == "seedling" else "eat"
+    if name == "cigarette":
+        return "puff"
     if name in money.EXCHANGE and name != "coin":
         return "exchange"
     if name in food.FOODS:
@@ -1566,6 +1601,41 @@ for _name, (_action, _about) in extras.SPECIALS.items():
 for _name, _game in cards.GAMES.items():
     USES[_name] = cards.use_game
     USE_TEXT[_name] = f"play {_game.title} with the bot or a friend."
+
+
+USES["framed picture"] = cards.play_memory
+USE_TEXT["framed picture"] = "play solo memory match."
+
+
+# cigarette: only counts puffs
+with db:
+    db.execute("CREATE TABLE IF NOT EXISTS puffs "
+               "(user_id INTEGER PRIMARY KEY, times INTEGER)")
+
+
+def puffs(user_id: int) -> int:
+    row = db.execute("SELECT times FROM puffs WHERE user_id = ?",
+                     (user_id,)).fetchone()
+    return row[0] if row else 0
+
+
+async def use_cigarette(interaction, view):
+    with db:
+        db.execute("INSERT INTO puffs VALUES (?, 1) ON CONFLICT(user_id) "
+                   "DO UPDATE SET times = times + 1", (interaction.user.id,))
+    await show(interaction, view, "you take a puff. *cough.*\n\n"
+               f"`times smoked: {puffs(interaction.user.id)}`")
+
+
+USES["cigarette"] = use_cigarette
+USE_TEXT["cigarette"] = "take a puff."
+
+
+# plants, in garden.py
+import garden  # noqa: E402
+
+for _name, (_action, _about) in garden.SPECIALS.items():
+    USES[_name], USE_TEXT[_name] = _action, _about
 
 
 # the games in minigames.py. imported last because they use the code above

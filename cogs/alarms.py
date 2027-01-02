@@ -3,6 +3,7 @@ import time
 import discord
 from discord.ext import commands, tasks
 
+from garden import grow
 from specials import db, label
 
 
@@ -16,6 +17,7 @@ class Alarms(commands.Cog):
 
     @tasks.loop(seconds=10)
     async def check(self):
+        await grow(self.bot)
         due = db.execute("SELECT user_id, item, at FROM alarms WHERE at <= ?",
                          (int(time.time()),)).fetchall()
         for user_id, item, at in due:

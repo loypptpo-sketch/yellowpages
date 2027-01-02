@@ -6,10 +6,26 @@ import time
 import discord
 from discord import ui
 
-from specials import IDLE_LIMIT, best_score, running, save_score
+from specials import (IDLE_LIMIT, SUBTITLES, best_score, running, save_score,
+                      sport_card)
 
 LANES = ["left", "middle", "right"]
 E = "▫️"
+
+SUBTITLES.update({
+    "bowling": "ten frames", "flag in hole": "golf",
+    "curling stone": "curling", "cricket game": "batting",
+    "field hockey": "attack", "ice hockey": "goalkeeping",
+    "goal net": "goalkeeping", "lacrosse": "passing", "ping pong": "rally",
+    "badminton": "match", "boxing glove": "boxing", "ice skate": "routine",
+    "bullseye": "darts", "skis": "slalom", "sled": "downhill",
+    "slot machine": "slots", "joystick": "snake", "video game": "runner",
+    "puzzle piece": "sliding puzzle",
+})
+
+
+def hearts(lost: int) -> str:
+    return "❤️" * (3 - lost) + "🖤" * lost
 
 
 def row(mark: str, pos: int, size: int = 3, base: str = E) -> str:
@@ -55,15 +71,36 @@ class Bowling(Game):
         self.up = set(self.PINS)
         self.message = "stop the ball, then pick a curve."
 
+    def marks(self):
+        """the score sheet, like X  7/  9-"""
+        frames, i = [], 0
+        while i < len(self.rolls):
+            if len(frames) == 9:  # the last frame holds up to three balls
+                frames.append("".join(
+                    "X" if n == 10 else "-" if n == 0 else str(n)
+                    for n in self.rolls[i:]))
+                break
+            if self.rolls[i] == 10:
+                frames.append("X")
+                i += 1
+                continue
+            pair = self.rolls[i:i + 2]
+            first = str(pair[0] or "-")
+            second = ""
+            if len(pair) == 2:
+                second = "/" if sum(pair) == 10 else str(pair[1] or "-")
+            frames.append(first + second)
+            i += 2
+        return " ".join(f"`{f}`" for f in frames) or "`·`"
+
     def screen(self):
-        lines = []
-        for r in range(4):
-            lines.append("".join(
-                "🎳" if (r, x) in self.up else E for x in range(7)))
+        lines = ["".join("🎳" if (r, x) in self.up else E for x in range(7))
+                 for r in range(4)]
         pos = self.pos if self.locked is None else self.locked
         lines.append(E + row("🟤", pos, 5) + E)
-        return (f"{chr(10).join(lines)}\nframe {min(self.frame, 10)}/10\n"
-                f"{self.message}")
+        lane = "\n".join(lines)
+        return (f"frame {min(self.frame, 10)} of 10\n{lane}\n"
+                f"{self.message}\n{self.marks()}")
 
     def buttons(self):
         if self.locked is None:
@@ -246,7 +283,7 @@ class IceHockey(Game):
                  for r in range(3)]
         lines.append(row(self.keeper, self.lane))
         return ("\n".join(lines)
-                + f"\n{self.message}\nlet in: {self.missed}/3")
+                + f"\n{self.message}\n{hearts(self.missed)}")
 
     def press(self, number, seen):
         self.lane = number
@@ -434,7 +471,7 @@ class Boxing(Game):
 
     def screen(self):
         tell = self.TELLS[self.tell][0] if self.tell is not None else "🥊 ..."
-        return f"## {tell}\n{self.message}\nhits taken: {self.hits}/3"
+        return f"## {tell}\n{self.message}\n{hearts(self.hits)}"
 
     def buttons(self):
         return ["dodge left", "block", "dodge right", "punch"]
@@ -482,13 +519,19 @@ class Golf(Game):
 
     def tee(self):
         self.left = random.randrange(100, 400, 10)
+        self.length, self.strokes = self.left, 0
         self.wind = random.choice([-10, 0, 10])
 
     def screen(self):
-        meter = "🟩" * self.power + E * (5 - self.power)
+        meter = "🟩" * self.power + "⬛" * (5 - self.power)
         wind = {-10: "headwind", 0: "calm", 10: "tailwind"}[self.wind]
-        return (f"⛳ hole {min(self.hole, 9)}/9, {self.left} m to go\n"
-                f"💨 {wind}\npower: {meter}\n{self.message}")
+        par = 3 if self.length <= 200 else 4 if self.length <= 300 else 5
+        done = min(5, max(0, (self.length - self.left) * 6 // self.length))
+        course = "▫️" * done + "🏌️" + "▫️" * (5 - done) + "⛳"
+        holes = "🟩" * (self.hole - 1) + "⬛" * (10 - self.hole)
+        return (f"{holes}\nhole {min(self.hole, 9)} of 9 ∙ par {par}\n{course}\n"
+                f"**{self.left} m** to go ∙ 💨 {wind}\npower {meter}\n"
+                f"{self.message}")
 
     def buttons(self):
         return [f"{name} {most}m" for name, most in self.CLUBS]
@@ -738,7 +781,7 @@ class Sled(Game):
 class Curling(Game):
     about = "curl against the bot over five ends."
     ticks = True
-    label = "your points"
+    label = "score"
 
     def __init__(self):
         super().__init__()
@@ -751,16 +794,25 @@ class Curling(Game):
         self.power, self.pos, self.step = None, 0, 1
 
     def screen(self):
+        def ice(x, y):
+            ring = max(abs(x - 2), abs(y - 2))
+            if (x, y) == (2, 2):
+                return "🎯"
+            if ring == 1:
+                return "⬜"
+            return "⬛" if abs(x - 2) == 2 and abs(y - 2) == 2 else "🟦"
         sheet = "\n".join("".join(
-            self.stones.get((x, y), "🎯" if (x, y) == (2, 2) else E)
-            for x in range(5)) for y in range(5))
-        meter = "".join("🟩" if n <= self.pos else E for n in range(5))
-        what = "power" if self.power is None else "aim"
-        if self.power is not None:
-            meter = row("🔺", self.pos, 5)
-        return (f"{sheet}\n{what}: {meter}\nend {self.end_number}/5, "
-                f"your stones left: {4 - self.thrown}\n"
-                f"{self.message}\nbot points: {self.bot_score}")
+            self.stones.get((x, y)) or ice(x, y) for x in range(5))
+            for y in range(5))
+        if self.power is None:
+            meter = "power " + "".join(
+                "🟩" if n <= self.pos else "⬛" for n in range(5))
+        else:
+            meter = "aim " + row("🔺", self.pos, 5, "⬛")
+        left = 4 - self.thrown
+        return (f"end {self.end_number} of 5\n{sheet}\n{meter}\n{self.message}\n\n"
+                f"**you** {self.score} ∙ {'🔴' * left}{'⚪' * self.thrown}\n"
+                f"**bot** {self.bot_score} ∙ {'🟡' * left}{'⚪' * self.thrown}")
 
     def buttons(self):
         return ["set power"] if self.power is None else ["throw"]
@@ -945,21 +997,26 @@ async def play_game(interaction, view):
     lock = asyncio.Lock()
     buttons = [ui.Button(style=discord.ButtonStyle.secondary) for _ in range(5)]
 
+    start = best_score(user_id, name)
+
     def draw():
         if not game.lower:
             save_score(user_id, name, game.score)
         elif game.finished:
             save_score(user_id, name, -game.score)
-        if game.over:
-            body = f"{game.message}\n\n{game.label}: **{game.score}**"
-            shown = None
-        else:
-            body = f"{game.screen()}\n{game.label}: **{game.score}**"
+        best = best_score(user_id, name)
+        shown_best = (-best if best else "none yet") if game.lower else best
+        shown = None
+        if not game.over:
             labels = game.buttons()
             for button, text in zip(buttons, labels):
                 button.label = text
             shown = buttons[:len(labels)]
-        view.build(f"{body}\n{record(user_id, name)}", buttons=shown)
+        # a first finish counts as a new best when lower is better
+        new = best != start if game.lower else best > start
+        sport_card(view, game.message if game.over else game.screen(),
+                   f"{game.label} **{game.score}**",
+                   f"best **{shown_best}**", shown, game.over, new)
 
     async def press(click, number):
         nonlocal latest, last_press

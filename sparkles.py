@@ -1,5 +1,6 @@
 """if you turn sparkles on, the bot's messages to you get ✨ at both ends."""
 import functools
+import random
 import re
 import sqlite3
 from pathlib import Path
@@ -27,6 +28,48 @@ def toggle(user_id: int) -> bool:
             db.execute("DELETE FROM sparkle_users WHERE user_id = ?",
                        (user_id,))
     return turn_on
+
+
+with db:
+    db.execute("CREATE TABLE IF NOT EXISTS scramble "
+               "(user_id INTEGER PRIMARY KEY, left INTEGER)")
+
+
+def scramble_next(user_id: int, messages: int):
+    with db:
+        db.execute("INSERT OR REPLACE INTO scramble VALUES (?, ?)",
+                   (user_id, messages))
+
+
+def jumble(text: str) -> str:
+    """shuffle the middle of each word, leaving mentions and times alone."""
+    def mix(match):
+        word = match.group()
+        if word.startswith("<"):
+            return word
+        middle = list(word[1:-1])
+        random.shuffle(middle)
+        return word[0] + "".join(middle) + word[-1]
+    return re.sub(r"<[^>]*>|[A-Za-z]{4,}", mix, text)
+
+
+def maybe_scramble(user_id: int, content, view):
+    """use up one scrambled message, if any are left."""
+    row = db.execute("SELECT left FROM scramble WHERE user_id = ?",
+                     (user_id,)).fetchone()
+    if not row:
+        return content
+    with db:
+        if row[0] <= 1:
+            db.execute("DELETE FROM scramble WHERE user_id = ?", (user_id,))
+        else:
+            db.execute("UPDATE scramble SET left = left - 1 WHERE user_id = ?",
+                       (user_id,))
+    if isinstance(view, ui.LayoutView):
+        for child in view.walk_children():
+            if isinstance(child, ui.TextDisplay):
+                child.content = jumble(child.content)
+    return jumble(content) if content else content
 
 
 def recipient(target) -> int:
@@ -80,6 +123,13 @@ def patch(cls, method: str):
                                recipient(self))
             if content is not None:
                 kwargs["content"] = content
+        if method in ("send_message", "send"):  # new messages, not edits
+            text = args[0] if args else kwargs.get("content")
+            text = maybe_scramble(recipient(self), text, kwargs.get("view"))
+            if args:
+                args = (text, *args[1:])
+            elif text is not None:
+                kwargs["content"] = text
         return await original(self, *args, **kwargs)
 
     setattr(cls, method, wrapper)
