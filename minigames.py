@@ -13,6 +13,7 @@ LANES = ["left", "middle", "right"]
 E = "▫️"
 
 SUBTITLES.update({
+    "mirror ball": "dance",
     "bowling": "ten frames", "flag in hole": "golf",
     "curling stone": "curling", "cricket game": "batting",
     "field hockey": "attack", "ice hockey": "goalkeeping",
@@ -971,7 +972,59 @@ class Runner(Game):
         self.speed = max(1.0, 1.4 - self.score * 0.005)
 
 
+class Dance(Game):
+    about = "hit the arrows on the beat."
+    ticks = True
+    speed = 1.6
+    label = "score"
+    ARROWS = ["⬅️", "⬇️", "⬆️", "➡️"]
+
+    def __init__(self):
+        super().__init__()
+        self.arrow = random.randrange(4)
+        self.combo = self.missed = 0
+        self.message = "tap the arrow you see."
+
+    def screen(self):
+        lane = "".join(a if n == self.arrow else E
+                       for n, a in enumerate(self.ARROWS))
+        if self.arrow is None:
+            lane = E * 4
+        return (f"## {lane}\ncombo x{self.combo}\n{self.message}\n"
+                f"{hearts(self.missed)}")
+
+    def buttons(self):
+        return self.ARROWS
+
+    def snap(self):
+        return self.arrow
+
+    def miss(self):
+        self.combo, self.message = 0, "miss!"
+        self.missed += 1
+        if self.missed == 3:
+            self.end("the music stopped.")
+
+    def press(self, number, arrow):
+        if arrow is None or self.arrow is None:
+            return
+        if number == arrow:
+            self.combo += 1
+            self.score += 1 + self.combo // 5
+            self.message = "nice!"
+        else:
+            self.miss()
+        self.arrow = None
+
+    def tick(self):
+        if self.arrow is not None:
+            self.miss()
+        self.arrow = random.randrange(4)
+        self.speed = max(1.1, 1.6 - self.score * 0.01)
+
+
 GAMES = {
+    "mirror ball": Dance,
     "joystick": Snake, "video game": Runner,
     "skis": Skiing, "sled": Sled, "curling stone": Curling,
     "bowling": Bowling, "cricket game": Cricket, "field hockey": FieldHockey,

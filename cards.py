@@ -345,7 +345,32 @@ class Chess(Base):
                 f"{self.tag(0)} ∙ white\n-# {self.last}")
 
 
-GAMES = {"scissors": Rps, "spade suit": Blackjack, "heart suit": GoFish,
+class Squirt(Base):
+    """russian roulette, with water."""
+    title = "water roulette"
+
+    def __init__(self, names):
+        super().__init__(names)
+        self.chambers, self.loaded = 0, random.randrange(6)
+        self.last = "one of six chambers is full."
+
+    def actions(self, p):
+        return [("squirt yourself", "go")]
+
+    def act(self, p, key):
+        if self.chambers == self.loaded:
+            self.last = f"💦 {self.names[p]} got soaked!"
+            return self.win(1 - p)
+        self.chambers += 1
+        self.last = "*click...* still dry."
+        self.turn = 1 - p
+
+    def public(self):
+        return (f"{self.tag(0)} vs {self.tag(1)}\n{self.last}\n"
+                f"-# chambers tried: {self.chambers}/6")
+
+
+GAMES = {"water pistol": Squirt, "scissors": Rps, "spade suit": Blackjack, "heart suit": GoFish,
          "diamond suit": Poker, "club suit": Eights, "chess pawn": Chess}
 
 

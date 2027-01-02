@@ -15,6 +15,8 @@ EXCHANGE = {
     "flying money": (1, 20),
     "money bag": (1, 100),
     "treasure chest": (1, 250),
+    "gemstone": (1, 200),
+    "bouquet": (1, 40),
 }
 # item -> (dollars, random items) once a day. the calendars share one claim
 DAILY = {

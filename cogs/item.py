@@ -13,7 +13,7 @@ from specials import use_wear, verb
 from food import SHARES, share
 from money import exchange
 from cards import memory_best
-from specials import puffs
+from specials import puffs, EXTRA
 
 DB_PATH = Path(__file__).parent.parent / "yellowpages.db"
 YELLOW = 0xFFCC00
@@ -41,7 +41,8 @@ class ItemView(ui.LayoutView):
         self.name = name
         self.build(f"*{items[name]['description']}*", footer=True)
 
-    def build(self, body: str, footer: bool = False, buttons: list = None, rows: list = None, status: str = None):
+    def build(self, body: str, footer: bool = False, buttons: list = None, rows: list = None, status: str = None,
+              image: str = None):
         """draw the card. the title, thumbnail and button stay, only body changes."""
         self.clear_items()
         data = items[self.name]
@@ -89,6 +90,9 @@ class ItemView(ui.LayoutView):
         )]
         if status:
             parts += [ui.Separator(), ui.TextDisplay(status)]
+        if image:  # an attached file, sent along with the edit
+            parts.append(ui.MediaGallery(
+                discord.MediaGalleryItem(f"attachment://{image}")))
 
         if rows:  # a game's own rows, in place of "use"
             parts.append(ui.Separator())
@@ -118,12 +122,26 @@ class ItemView(ui.LayoutView):
                                   style=discord.ButtonStyle.secondary)
                 trade.callback = self.exchange
                 row.append(trade)
+            for text, action in EXTRA.get(self.name, []):
+                more = ui.Button(label=text, disabled=amount < 1,
+                                 style=discord.ButtonStyle.secondary)
+                more.callback = self.extra(action)
+                row.append(more)
             parts.append(ui.ActionRow(*row))
 
         self.add_item(ui.Container(*parts, accent_colour=YELLOW))
 
     async def exchange(self, interaction: discord.Interaction):
         await exchange(interaction, self)
+
+    def extra(self, action):
+        async def run(interaction: discord.Interaction):
+            if owned(interaction.user.id, self.name) < 1:
+                await interaction.response.send_message(
+                    "you do not own this any more", ephemeral=True)
+                return
+            await action(interaction, self)
+        return run
 
     async def share(self, interaction: discord.Interaction):
         if owned(interaction.user.id, self.name) < 1:

@@ -5,8 +5,9 @@ import discord
 from discord import ui
 
 from itemdata import items
-from specials import (FORTUNES, YELLOW_CARD, bonus, db, give, label, owned,
-                      show, take)
+from outfit import strength
+from specials import (FORTUNES, YELLOW_CARD, bonus, db, get_worn, give,
+                      label, owned, show, take)
 
 # name | article | how it was
 EATEN = """
@@ -156,6 +157,8 @@ SEARCH_EFFECTS = {name: 1 for name in COLOR_FOODS}
 SEARCH_EFFECTS.update({
     "honey pot": 1, "pizza": 8, "taco": 2, "sushi": 3, "dumpling": 1,
     "brown mushroom": 1, "bubble tea": 1,
+    "watermelon": 1, "coconut": 1, "onion": 1, "peanuts": 1, "bacon": 1,
+    "cut of meat": 1, "pancakes": 5,
 })
 
 TEXT = {name: f"your next search finds only {color} items, plus {extra} extra."
@@ -168,6 +171,15 @@ TEXT.update({
     "dumpling": "your next search has a 50% chance to triple.",
     "brown mushroom": "your next search gets 5 extra items, or nothing.",
     "bubble tea": "4 extra items on your next search.",
+    "lemon": "cuts your search cooldown by 10 minutes.",
+    "lime": "cuts your search cooldown by 10 minutes.",
+    "watermelon": "your next search finds 2 extra fruits.",
+    "coconut": "your next search finds 2 extra fruits.",
+    "onion": "your next search rerolls items you already own.",
+    "peanuts": "next search: 40% chance to get them back, plus a food.",
+    "bacon": "your next search finds 2 extra items.",
+    "cut of meat": "your next search finds 2 extra items.",
+    "pancakes": "next 5 searches: 40% chance of 3 extras.",
     "birthday cake": "resets your search cooldown.",
     "hot beverage": "resets your search cooldown.",
     "steaming bowl": "resets your magnet and printer cooldowns.",
@@ -190,6 +202,11 @@ with db:
 
 
 def set_effect(user_id, kind, name, uses):
+    if kind == "food":  # a scarf or some herbs stretch it out
+        uses += strength(get_worn(user_id), "scarf")
+        uses += db.execute(
+            "DELETE FROM effects WHERE user_id = ? AND kind = 'herb'",
+            (user_id,)).rowcount
     db.execute("INSERT OR REPLACE INTO effects VALUES (?, ?, ?, ?)",
                (user_id, kind, name, uses))
 
@@ -219,11 +236,26 @@ def search_pool(user_id, effects) -> list:
     return pool
 
 
-def apply_effects(effects, found: list, pool: list) -> list:
+FRUITS = ["grapes", "melon", "watermelon", "tangerine", "lemon", "lime",
+          "banana", "pineapple", "mango", "red apple", "green apple", "pear",
+          "peach", "cherries", "strawberry", "blueberries", "kiwi fruit"]
+
+
+def apply_effects(effects, found: list, pool: list, user_id: int) -> list:
     food, drink = effects.get("food"), effects.get("drink")
     extra = COLOR_FOODS.get(food, (None, 0))[1] + (food == "pizza")
     extra += {"bubble tea": 4, "clinking glasses": 3}.get(drink, 0)
+    extra += 2 * (food in ("bacon", "cut of meat"))
+    if food == "pancakes" and random.random() < 0.4:
+        extra += 3
     found = found + random.choices(pool, k=extra)
+    if food in ("watermelon", "coconut"):
+        found += random.choices(FRUITS, k=2)
+    if food == "onion":
+        found = [random.choice(pool) if owned(user_id, n) else n
+                 for n in found]
+    if food == "peanuts" and random.random() < 0.4:
+        found += ["peanuts", random.choice(list(FOODS))]
     if food == "brown mushroom":
         if random.random() < 0.5:
             return []
@@ -257,6 +289,9 @@ async def consume(interaction, view):
         if name in SEARCH_EFFECTS:
             set_effect(user_id, "drink" if drink else "food", name,
                        SEARCH_EFFECTS[name])
+        elif name in ("lemon", "lime"):
+            db.execute("UPDATE searches SET last_search = last_search - 600 "
+                       "WHERE user_id = ?", (user_id,))
         elif name in ("birthday cake", "hot beverage"):
             clear_cooldowns(user_id, search=True)
         elif name == "steaming bowl":

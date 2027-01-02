@@ -3095,4 +3095,10 @@ items = {
         "description": "a mushroom with a spotted red cap",
         "color": "red",
     },
+    "globe": {
+        "emoji": "🌍",
+        "aliases": ["world", "earth"],
+        "description": "a model of the earth, showing its lands and seas",
+        "color": "blue",
+    },
 }

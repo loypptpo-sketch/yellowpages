@@ -121,7 +121,7 @@ def do_search(user_id: int, first: str, seconds: int) -> list:
     if first not in pool:
         first = random.choice(pool)
     found, cut = outfit.roll_search(get_worn(user_id), first, seconds, pool)
-    found = food.apply_effects(effects, found, pool)
+    found = food.apply_effects(effects, found, pool, user_id)
     with db:
         for kind in ("food", "drink"):
             if kind in effects:
@@ -1558,6 +1558,8 @@ def verb(name: str) -> str:
         return "wear"
     if name in ("seedling", "red mushroom"):
         return "plant" if name == "seedling" else "eat"
+    if name in things.FLOWERS and USES.get(name) is things.bundle:
+        return "bundle"
     if name == "cigarette":
         return "puff"
     if name in money.EXCHANGE and name != "coin":
@@ -1636,6 +1638,33 @@ import garden  # noqa: E402
 
 for _name, (_action, _about) in garden.SPECIALS.items():
     USES[_name], USE_TEXT[_name] = _action, _about
+
+
+# things.py and adventures.py
+import adventures  # noqa: E402
+import things  # noqa: E402
+
+EXTRA = {}  # second buttons: item -> [(label, action)]
+for _name, (_action, _about) in {**things.SPECIALS,
+                                 **adventures.SPECIALS}.items():
+    if _name == "cookie":  # food already: keeps "eat" and gets the game
+        EXTRA[_name] = [("play", _action)]
+        USE_TEXT[_name] += " play: cookie clicker."
+    else:
+        USES[_name], USE_TEXT[_name] = _action, _about
+for _name in things.FLOWERS:
+    if _name in USES:
+        EXTRA[_name] = [("bundle", things.bundle)]
+    else:
+        USES[_name] = things.bundle
+        USE_TEXT[_name] = "bundle any 5 flowers into a bouquet."
+
+
+# the computer, in basic.py
+import basic  # noqa: E402
+
+USES["desktop computer"] = basic.computer
+USE_TEXT["desktop computer"] = "write and run your own BASIC programs."
 
 
 # the games in minigames.py. imported last because they use the code above

@@ -5,8 +5,10 @@ import time
 
 import discord
 
+import outfit
 import sparkles
-from specials import bonus, db, give, label, listing, owned, show, take
+from specials import (bonus, db, get_worn, give, label, listing, owned, show,
+                      take)
 
 FLOWERS = ["bouquet", "cherry blossom", "white flower", "lotus", "rosette",
            "rose", "hibiscus", "sunflower", "blossom", "tulip", "hyacinth"]
@@ -32,7 +34,8 @@ async def grow(bot):
     due = db.execute("SELECT rowid, user_id FROM plantings WHERE ready <= ?",
                      (int(time.time()),)).fetchall()
     for row, user_id in due:
-        flowers = random.choices(FLOWERS, k=random.randint(3, 5))
+        extra = 15 * outfit.strength(get_worn(user_id), "kimono")
+        flowers = random.choices(FLOWERS, k=random.randint(3, 5) + extra)
         with db:
             db.execute("DELETE FROM plantings WHERE rowid = ?", (row,))
             for name in flowers:

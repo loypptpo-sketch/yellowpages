@@ -34,6 +34,11 @@ BOOSTS = {
     "socks": "each item you search up has a 25% chance to be doubled.",
     "sandals": "your search cooldown is 10 minutes shorter.",
     "hiking boot": "searches have a 10% chance of 3 extra items.",
+    "t-shirt": "green finds have a 25% chance to double.",
+    "blouse": "green and purple finds have a 25% chance to double.",
+    "scarf": "food effects last one extra search.",
+    "running shoe": "your search cooldown is 15 minutes shorter.",
+    "kimono": "your seedlings grow 15 extra flowers.",
     "high heel": "get 2 extra items whenever you gain items without searching.",
 }
 WARM = ("red", "orange", "yellow")
@@ -74,12 +79,18 @@ def roll_search(worn: dict, first: str, seconds: int, pool: list = None):
     for name in found:
         if items[name]["color"] in WARM:
             copies += [name] * strength(worn, "sunglasses")
+        for clothing, colors in [("t-shirt", ("green",)),
+                                 ("blouse", ("green", "purple"))]:
+            if (items[name]["color"] in colors
+                    and random.random() < 0.25 * strength(worn, clothing)):
+                copies.append(name)
         for clothing in ("briefs", "socks"):
             if random.random() < 0.25 * strength(worn, clothing):
                 copies.append(name)
 
     cut = int(seconds * 0.2 * strength(worn, "jeans"))
     cut += 600 * strength(worn, "sandals")
+    cut += 900 * strength(worn, "running shoe")
     if any(items[name]["color"] in WARM for name in found):
         cut += 600 * strength(worn, "sun hat")
     return found + copies, min(cut, seconds)
