@@ -32,6 +32,7 @@ with db:
 
 
 def add_dollars(user_id: int, amount: int):
+    db.execute("INSERT INTO log VALUES (?, 'dollar', ?)", (user_id, amount))
     db.execute(
         "INSERT INTO inventory VALUES (?, 'dollar', ?) "
         "ON CONFLICT(user_id, item) DO UPDATE SET amount = amount + ?",
@@ -94,11 +95,11 @@ async def claim(interaction, view):
     await show(interaction, view, body)
 
 
-# slot machine: same odds as a house that keeps a small edge (96.4% back)
+# slot machine: rigged for the house, about 74% comes back
 SPIN_COST = 10
-REELS = ["🍒", "🍋", "🔔", "⭐", "💎", "7️⃣"]
-WEIGHTS = [8, 7, 5, 3, 2, 1]
-TRIPLES = [8, 6, 12, 40, 100, 500]  # times the spin cost
+REELS = ["🍒", "🍋", "🔔", "⭐", "💎", "7️⃣", "✖️"]
+WEIGHTS = [8, 7, 5, 3, 2, 1, 3]  # the last is a dud
+TRIPLES = [8, 6, 12, 40, 100, 500, 0]  # times the spin cost
 TWO_CHERRIES = 2
 
 
@@ -122,4 +123,5 @@ async def spin(interaction, view):
     result = f"**you won {won} dollars!**" if won else "no win."
     await show(interaction, view,
                f"## {' | '.join(reels)}\n{result}\n"
-               f"you have {owned(user_id, 'dollar')} {label('dollar')}")
+               f"you have {owned(user_id, 'dollar')} {label('dollar')}\n"
+               "-# the house has the edge.")

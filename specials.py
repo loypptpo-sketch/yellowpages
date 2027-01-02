@@ -69,7 +69,13 @@ def owned(user_id: int, name: str) -> int:
     return row[0] if row else 0
 
 
+with db:
+    db.execute("CREATE TABLE IF NOT EXISTS log "
+               "(user_id INTEGER, item TEXT, amount INTEGER)")
+
+
 def give(user_id: int, name: str):
+    db.execute("INSERT INTO log VALUES (?, ?, 1)", (user_id, name))
     db.execute(
         "INSERT INTO inventory VALUES (?, ?, 1) "
         "ON CONFLICT(user_id, item) DO UPDATE SET amount = amount + 1",
@@ -95,7 +101,10 @@ with db:
 def get_worn(user_id: int) -> dict:
     rows = db.execute("SELECT slot, item FROM outfit WHERE user_id = ?",
                       (user_id,)).fetchall()
-    return {slot: name for slot, name in rows if name in items}
+    worn = {slot: name for slot, name in rows if name in items}
+    if not owned(user_id, "teddy bear"):  # no bear, no bear boosts
+        worn = {s: n for s, n in worn.items() if not s.startswith("teddy")}
+    return worn
 
 
 def listing(names: list) -> str:
@@ -1482,19 +1491,20 @@ USES = {
 
 async def use_wear(interaction, view):
     user_id, name = interaction.user.id, view.name
-    wearing = name in get_worn(user_id).values()
+    worn_now = get_worn(user_id)
+    wearing = any(worn_now.get(slot) == name for slot in outfit.SLOTS)
     with db:
         if wearing:
-            db.execute("DELETE FROM outfit WHERE user_id = ? AND item = ?",
-                       (user_id, name))
+            db.execute("DELETE FROM outfit WHERE user_id = ? AND item = ? "
+                       "AND slot NOT LIKE 'teddy%'", (user_id, name))
         else:
             # remove whatever overlaps, including both halves of a dress
             worn = get_worn(user_id)
             for slot in outfit.CLOTHES[name]:
                 if slot in worn:
                     db.execute(
-                        "DELETE FROM outfit WHERE user_id = ? AND item = ?",
-                        (user_id, worn[slot]))
+                        "DELETE FROM outfit WHERE user_id = ? AND item = ? "
+                        "AND slot NOT LIKE 'teddy%'", (user_id, worn[slot]))
             for slot in outfit.CLOTHES[name]:
                 db.execute("INSERT OR REPLACE INTO outfit VALUES (?, ?, ?)",
                            (user_id, slot, name))
@@ -1545,6 +1555,17 @@ for _name in money.EXCHANGE:
 
 USES["slot machine"] = money.spin
 USE_TEXT["slot machine"] = "spin the reels for 10 dollars."
+
+
+# extras.py and cards.py
+import cards  # noqa: E402
+import extras  # noqa: E402
+
+for _name, (_action, _about) in extras.SPECIALS.items():
+    USES[_name], USE_TEXT[_name] = _action, _about
+for _name, _game in cards.GAMES.items():
+    USES[_name] = cards.use_game
+    USE_TEXT[_name] = f"play {_game.title} with the bot or a friend."
 
 
 # the games in minigames.py. imported last because they use the code above

@@ -40,15 +40,19 @@ WARM = ("red", "orange", "yellow")
 
 
 def strength(worn: dict, name: str) -> int:
-    """0 if not worn, 1 if worn, 2 if the torso item doubles it."""
-    for slot in SLOTS:
-        if worn.get(slot) == name:
-            if slot == "head" and worn.get("torso") == "lab coat":
-                return 2
-            if slot in ("legs", "feet") and worn.get("torso") == "running shirt":
-                return 2
-            return 1
-    return 0
+    """how strong a boost is: yours plus the teddy bear's."""
+    total = 0
+    for slot, item in worn.items():
+        if item != name or (slot in ("torso", "teddy_torso")
+                            and worn.get(slot.replace("torso", "legs")) == name):
+            continue  # a full body item only counts once
+        prefix = "teddy_" if slot.startswith("teddy_") else ""
+        place = slot.removeprefix("teddy_")
+        coat = worn.get(prefix + "torso")
+        doubled = (place == "head" and coat == "lab coat") or (
+            place in ("legs", "feet") and coat == "running shirt")
+        total += 2 if doubled else 1
+    return total
 
 
 def fully_clothed(worn: dict) -> bool:
